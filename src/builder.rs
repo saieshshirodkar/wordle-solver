@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::pattern::{Counts, letter_counts, pattern};
 use crate::scoring::ScoreTable;
@@ -6,6 +9,7 @@ use crate::types::{ALL_GREEN, MAX_ANSWERS, NUM_PATTERNS, Word};
 
 mod candidate;
 mod partition;
+mod pool;
 mod scan;
 mod value;
 
@@ -15,22 +19,36 @@ const MAX_HIST: usize = NUM_PATTERNS;
 
 pub const MAX_DEPTH: u32 = 64;
 
+const MATRIX_CAP: usize = 64 << 20;
+
+#[derive(Debug)]
+pub struct ScanData {
+    pub guesses: Vec<Word>,
+    pub answers: Vec<Word>,
+    pub counts: Vec<Counts>,
+    pub num_probes: usize,
+    pub row_len: usize,
+}
+
 #[derive(Debug)]
 pub struct Builder {
-    answers: Vec<Word>,
-    guesses: Vec<Word>,
-    counts: Vec<Counts>,
-    scores: ScoreTable,
-    num_probes: usize,
-    is_answer: Vec<bool>,
+    matrix: Arc<Vec<u8>>,
+    data: Arc<ScanData>,
+    scores: Arc<ScoreTable>,
     levels: Vec<Vec<u16>>,
     offsets: Vec<usize>,
     lengths: Vec<usize>,
+    forced_root: Option<u16>,
+    config: Config,
     tree: Tree,
 }
 
 impl Builder {
     pub fn new(answers: Vec<Word>, probes: Vec<Word>) -> Result<Self> {
+        Self::with_config(answers, probes, Config::default())
+    }
+
+    pub fn with_config(answers: Vec<Word>, probes: Vec<Word>, config: Config) -> Result<Self> {
         let num_answers = answers.len();
         let num_probes = probes.len();
 
@@ -54,24 +72,29 @@ impl Builder {
         let depth_cap = MAX_DEPTH as usize + 2;
 
         Ok(Self {
-            scores: ScoreTable::entropy(num_answers),
-            answers,
-            guesses,
-            counts,
-            num_probes,
-            is_answer: vec![false; total],
+            matrix: Arc::new(Vec::new()),
+            data: Arc::new(ScanData {
+                guesses,
+                answers,
+                counts,
+                num_probes,
+                row_len: total,
+            }),
+            scores: Arc::new(ScoreTable::entropy(num_answers)),
             levels: (0..depth_cap)
                 .map(|_| Vec::with_capacity(num_answers))
                 .collect(),
             offsets: vec![0; depth_cap],
             lengths: vec![0; depth_cap],
+            forced_root: None,
+            config,
             tree: Tree::default(),
         })
     }
 
     #[must_use]
     pub fn guesses(&self) -> &[Word] {
-        &self.guesses
+        &self.data.guesses
     }
 
     #[must_use]
@@ -81,15 +104,27 @@ impl Builder {
 
     #[must_use]
     pub fn into_parts(self) -> (Tree, Vec<Word>) {
-        (self.tree, self.guesses)
+        (self.tree, self.data.guesses.clone())
     }
 
     pub fn build(&mut self) -> Result<()> {
-        self.scores = ScoreTable::entropy(self.answers.len());
+        self.scores = Arc::new(ScoreTable::green_aware(
+            self.data.answers.len(),
+            self.config.lambda,
+            self.config.green,
+        ));
+        self.forced_root = self
+            .config
+            .root
+            .as_deref()
+            .and_then(crate::encode::try_encode)
+            .and_then(|x| self.data.guesses.iter().position(|&g| g == x))
+            .and_then(|i| u16::try_from(i).ok());
         self.rebuild()
     }
 
     fn rebuild(&mut self) -> Result<()> {
+        self.ensure_matrix();
         self.tree = Tree::default();
         self.tree.guess.reserve(4096);
         self.tree.offset.reserve(4096);
@@ -100,7 +135,7 @@ impl Builder {
 
         self.tree.push_node(0, 0, 0, 0);
 
-        let n = self.answers.len();
+        let n = self.data.answers.len();
         self.levels[0].clear();
         self.levels[0].extend((0..n).map(|i| i as u16));
         self.offsets[0] = 0;
@@ -109,12 +144,71 @@ impl Builder {
         self.build_node(0, 0)
     }
 
+    fn ensure_matrix(&mut self) {
+        let row_len = self.data.row_len;
+        let need = row_len * self.data.answers.len();
+        if self.matrix.len() == need || need > MATRIX_CAP {
+            return;
+        }
+        let mut matrix = vec![0u8; need];
+        let answers = &self.data.answers;
+        let counts = &self.data.counts;
+        let guesses = &self.data.guesses;
+        let threads = threads_available().min(answers.len());
+        if threads <= 1 {
+            for (ai, &a) in answers.iter().enumerate() {
+                let row = &mut matrix[ai * row_len..(ai + 1) * row_len];
+                for (gi, &g) in guesses.iter().enumerate() {
+                    row[gi] = pattern(g, a, &counts[ai]);
+                }
+            }
+        } else {
+            let rows_per = answers.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                for (t, block) in matrix.chunks_mut(rows_per * row_len).enumerate() {
+                    let lo = t * rows_per;
+                    scope.spawn(move || {
+                        for (k, row) in block.chunks_mut(row_len).enumerate() {
+                            let ai = lo + k;
+                            let target = answers[ai];
+                            let cnt = counts[ai];
+                            for (gi, &g) in guesses.iter().enumerate() {
+                                row[gi] = pattern(g, target, &cnt);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        self.matrix = Arc::new(matrix);
+    }
+
+    #[must_use]
+    #[inline]
+    fn pattern_at(&self, gi: usize, ai: usize) -> u8 {
+        let row = &self.matrix;
+        if row.is_empty() {
+            pattern(
+                self.data.guesses[gi],
+                self.data.answers[ai],
+                &self.data.counts[ai],
+            )
+        } else {
+            row[ai * self.data.row_len + gi]
+        }
+    }
+
     pub fn optimize(&mut self, rounds: usize) -> Result<Vec<f64>> {
         let mut history = vec![self.expected_guesses()];
         let mut best_tree = self.tree.clone();
         let mut best_avg = history[0];
         for _ in 0..rounds {
-            self.scores = Self::fit_value_function(&best_tree, self.answers.len());
+            self.scores = Arc::new(Self::fit_value_function(
+                &best_tree,
+                self.data.answers.len(),
+                self.config.lambda,
+                self.config.green,
+            ));
             self.rebuild()?;
             let avg = self.expected_guesses();
             history.push(avg);
@@ -126,7 +220,6 @@ impl Builder {
             }
         }
 
-        self.scores = Self::fit_value_function(&best_tree, self.answers.len());
         self.tree = best_tree;
         Ok(history)
     }
@@ -142,7 +235,7 @@ impl Builder {
 
         if len == 1 {
             let ans = self.levels[level][start];
-            self.tree.guess[node as usize] = self.num_probes as u16 + ans;
+            self.tree.guess[node as usize] = self.data.num_probes as u16 + ans;
             self.tree.offset[node as usize] = self.tree.pattern.len() as u32;
             self.tree.count[node as usize] = 0;
             self.tree.weight[node as usize] = 1;
@@ -154,12 +247,15 @@ impl Builder {
             return Ok(());
         }
 
-        self.mark_answers(level, start, len, true);
-        let total = self.guesses.len();
-        let threads = self.threads_for(total * len);
-        let guess = self.pick(level, node, threads);
-        self.mark_answers(level, start, len, false);
-        let guess = guess?;
+        let guess = if let (true, Some(root)) = (node == 0, self.forced_root) {
+            root
+        } else {
+            let rem = self.levels[level][start..start + len].to_vec();
+            let total = self.data.guesses.len();
+            let threads = self.threads_for(total * len);
+            let pick = scan::pick(node, &self.matrix, &self.data, &self.scores, &rem, threads);
+            pick?
+        };
 
         let (live, nlive) = self.partition(level, start, len, guess);
 
@@ -190,20 +286,20 @@ impl Builder {
     fn split_last_two(&mut self, node: u16, level: usize, start: usize) {
         let first = self.levels[level][start];
         let second = self.levels[level][start + 1];
-        let guess = self.num_probes as u16 + first;
+        let guess = self.data.num_probes as u16 + first;
 
         let base = self.tree.pattern.len();
         self.tree.pattern.resize(base + 1, 0);
         self.tree.child.resize(base + 1, 0);
 
         let child = self.tree.push_node(base as u32, 0, 0, 1);
-        self.tree.guess[child as usize] = self.num_probes as u16 + second;
+        self.tree.guess[child as usize] = self.data.num_probes as u16 + second;
         self.tree.offset[child as usize] = base as u32;
         self.tree.count[child as usize] = 0;
 
-        let gw = self.guesses[usize::from(guess)];
+        let gw = self.data.guesses[usize::from(guess)];
         let i = usize::from(second);
-        self.tree.pattern[base] = pattern(gw, self.answers[i], &self.counts[i]);
+        self.tree.pattern[base] = pattern(gw, self.data.answers[i], &self.data.counts[i]);
         self.tree.child[base] = child;
 
         self.tree.guess[node as usize] = guess;

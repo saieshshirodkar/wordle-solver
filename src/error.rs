@@ -13,6 +13,7 @@ pub enum Error {
     DepthExceeded { node: u16, depth: u32 },
     BadSecret(i32),
     BadFeedback(String),
+    BadRoot(String),
     NoMatch,
 }
 
@@ -34,6 +35,7 @@ impl Display for Error {
             }
             Self::BadSecret(i) => write!(f, "secret index {i} out of range"),
             Self::BadFeedback(s) => write!(f, "need exactly 5 chars of g/y/b, got '{s}'"),
+            Self::BadRoot(w) => write!(f, "'{w}' is not a word in the guess list"),
             Self::NoMatch => write!(f, "no word matches that feedback"),
         }
     }

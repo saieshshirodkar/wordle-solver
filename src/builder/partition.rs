@@ -1,4 +1,3 @@
-use crate::pattern::pattern;
 use crate::types::ALL_GREEN;
 
 use super::{Builder, MAX_HIST};
@@ -13,12 +12,12 @@ impl Builder {
         len: usize,
         guess: u16,
     ) -> (Split, usize) {
-        let gw = self.guesses[usize::from(guess)];
+        let gi = usize::from(guess);
 
         let mut counts = [0u32; MAX_HIST];
         for k in 0..len {
             let i = usize::from(self.levels[level][start + k]);
-            counts[usize::from(pattern(gw, self.answers[i], &self.counts[i]))] += 1;
+            counts[usize::from(self.pattern_at(gi, i))] += 1;
         }
 
         let mut offs = [0u32; MAX_HIST];
@@ -37,8 +36,7 @@ impl Builder {
         let mut write = offs;
         for k in 0..len {
             let ai = self.levels[level][start + k];
-            let i = usize::from(ai);
-            let p = usize::from(pattern(gw, self.answers[i], &self.counts[i]));
+            let p = usize::from(self.pattern_at(gi, usize::from(ai)));
             if p != ALL_GREEN as usize {
                 self.levels[next][write[p] as usize] = ai;
                 write[p] += 1;
@@ -54,12 +52,5 @@ impl Builder {
             }
         }
         (live, nlive)
-    }
-
-    pub(super) fn mark_answers(&mut self, level: usize, start: usize, len: usize, on: bool) {
-        let base = self.num_probes;
-        for &ai in &self.levels[level][start..start + len] {
-            self.is_answer[base + usize::from(ai)] = on;
-        }
     }
 }

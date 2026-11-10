@@ -1,19 +1,17 @@
-mod cli;
-
 use std::io::Write;
 use std::time::Instant;
 
-use wordle_solver::builder::{Builder, threads_available};
+use wordle_solver::builder::Builder;
 use wordle_solver::cache::{self, Meta};
-use wordle_solver::encode::decode;
+use wordle_solver::cli::{self, Opt, USAGE, answer_feedback, interactive, report};
+use wordle_solver::config::{Config, DEFAULT_ROOT};
+use wordle_solver::encode::{decode, try_encode};
 use wordle_solver::error::{Error, Result};
 use wordle_solver::fmt::{push_fixed, scaled};
 use wordle_solver::solver::{self, Secrets};
 use wordle_solver::tree::Tree;
 use wordle_solver::types::Word;
 use wordle_solver::wordlist::load_words;
-
-use cli::{Opt, USAGE, answer_feedback, interactive, report};
 
 fn main() {
     if let Err(e) = run() {
@@ -23,14 +21,25 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let opt = parse_opt();
+    let opt = match cli::parse(std::env::args().skip(1)) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("error: {e}");
+            eprint!("{USAGE}");
+            std::process::exit(2);
+        }
+    };
     if opt.help {
         print!("{USAGE}");
         return Ok(());
     }
 
-    let answers = load_words(&opt.answers)?;
-    let probes = if opt.allowed.is_empty() {
+    let answers = load_words(&opt.list)?;
+    if answers.len() > u16::MAX as usize {
+        return Err(Error::TooManyAnswers(answers.len()));
+    }
+
+    let probes = if opt.answers_only {
         Vec::new()
     } else {
         load_words(&opt.allowed)?
@@ -42,19 +51,22 @@ fn run() -> Result<()> {
         return Err(Error::TooManyGuesses(guesses.len()));
     }
 
-    let hash = cache::hash_lists(&probes, &answers);
+    let mut config = Config::from_env();
+    config.root = resolve_root(opt.root.as_deref(), &guesses)?;
+    if let Some(r) = opt.rounds {
+        config.rounds = r;
+    }
 
     let out = std::io::stdout();
     let mut w = out.lock();
 
-    let (tree, from_cache) = resolve_tree(&opt, &answers, &probes, &mut w)?;
+    let (tree, from_cache) = resolve_tree(&opt, &config, &probes, &answers, &mut w)?;
 
     writeln!(
         w,
-        "answers:   {}\nprobes:    {}\ncandidates: {}\nfirst:     {}",
+        "answers:   {}\nprobes:    {}\nfirst:     {}",
         answers.len(),
         probes.len(),
-        guesses.len(),
         decode(guesses[tree.guess_at(0) as usize])
     )?;
 
@@ -63,13 +75,13 @@ fn run() -> Result<()> {
         let counts = solver::secrets(&answers);
         let s = Secrets::new(&answers, &counts);
         let t0 = Instant::now();
-        let b = solver::run_bench(&tree, &guesses, &s, threads_available());
+        let b = solver::run_bench(&tree, &guesses, &s, 1);
         if opt.benchmark {
             report(&b, answers.len(), t0.elapsed().as_secs_f64(), &mut w)?;
         }
         if save {
             let mut meta = Meta::new(probes.len(), answers.len(), b.worst, b.total);
-            meta.list_hash = hash;
+            meta.input_hash = cache::hash_inputs(&probes, &answers, &config);
             let result = cache::save(&opt.cache, &tree, &meta);
             if opt.benchmark {
                 match result {
@@ -87,30 +99,45 @@ fn run() -> Result<()> {
     interactive(&tree, &guesses, &mut w)
 }
 
-fn parse_opt() -> Opt {
-    cli::parse_args()
+fn resolve_root(requested: Option<&str>, guesses: &[Word]) -> Result<Option<String>> {
+    let Some(word) = requested else {
+        let enc = try_encode(DEFAULT_ROOT);
+        return Ok(enc
+            .filter(|e| guesses.contains(e))
+            .map(|_| DEFAULT_ROOT.to_owned()));
+    };
+    if word.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    let enc = try_encode(word).ok_or_else(|| Error::BadRoot(word.to_owned()))?;
+    if guesses.contains(&enc) {
+        Ok(Some(word.to_owned()))
+    } else {
+        Err(Error::BadRoot(word.to_owned()))
+    }
 }
 
 fn resolve_tree<W: Write>(
     opt: &Opt,
-    answers: &[Word],
+    config: &Config,
     probes: &[Word],
+    answers: &[Word],
     w: &mut W,
 ) -> Result<(Tree, bool)> {
     let t0 = Instant::now();
 
     if !opt.no_cache {
-        let hash = cache::hash_lists(probes, answers);
+        let hash = cache::hash_inputs(probes, answers, config);
         if let Some((tree, _)) = cache::load(&opt.cache, hash, probes.len(), answers.len())? {
             let mut line = format!("tree:      cached, {} nodes (", tree.node_count());
-            push_fixed::<1>(&mut line, scaled(t0.elapsed().as_secs_f64(), 1e3));
+            push_fixed::<1>(&mut line, scaled(t0.elapsed().as_secs_f64(), 1e4));
             line.push_str(" ms)");
             writeln!(w, "{line}")?;
             return Ok((tree, true));
         }
     }
 
-    let tree = build_optimized(answers, probes, opt.rounds)?;
+    let tree = build_optimized(answers, probes, config)?;
     let mut line = format!("tree:      built, {} nodes (", tree.node_count());
     push_fixed::<0>(&mut line, scaled(t0.elapsed().as_secs_f64(), 1e3));
     line.push_str(" ms)");
@@ -118,10 +145,10 @@ fn resolve_tree<W: Write>(
     Ok((tree, false))
 }
 
-fn build_optimized(answers: &[Word], probes: &[Word], rounds: usize) -> Result<Tree> {
-    let mut b = Builder::new(answers.to_vec(), probes.to_vec())?;
+fn build_optimized(answers: &[Word], probes: &[Word], config: &Config) -> Result<Tree> {
+    let mut b = Builder::with_config(answers.to_vec(), probes.to_vec(), config.clone())?;
     b.build()?;
-    let history = b.optimize(rounds)?;
+    let history = b.optimize(config.rounds)?;
     if std::env::var("WORDLE_VERBOSE").is_ok_and(|v| v != "0") {
         let mut line = String::from("refine:");
         for v in &history {

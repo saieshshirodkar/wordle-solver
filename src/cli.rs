@@ -1,77 +1,113 @@
 use std::io::{BufRead, Write};
 
-use wordle_solver::error::{Error, Result};
-use wordle_solver::fmt::{fixed, push_fixed, scaled};
-use wordle_solver::pattern::parse_feedback;
-use wordle_solver::solver::Bench;
-use wordle_solver::tree::{NONE, Tree};
-use wordle_solver::types::ALL_GREEN;
+use crate::error::{Error, Result};
+use crate::fmt::{fixed, push_fixed, scaled};
+use crate::pattern::parse_feedback;
+use crate::solver::Bench;
+use crate::tree::{NONE, Tree};
+use crate::types::ALL_GREEN;
 
-pub(crate) const USAGE: &str = "\
-usage: wordle-rs [--answers PATH] [--allowed PATH] [--cache PATH]
-                 [--no-cache] [--no-bench] [--rounds N] [FEEDBACK]
-  FEEDBACK  5 chars of g/y/b to skip the benchmark and print the next guess
+pub const USAGE: &str = "\
+usage: wordle-solver [--list PATH] [--allowed PATH] [--cache PATH]
+                     [--root WORD] [--rounds N] [--no-cache] [--no-bench]
+                     [--answers-only] [FEEDBACK]
+
+  --list PATH      answer list (default data/answers.txt)
+  --allowed PATH   extra guess list (default data/guesses.txt)
+  --cache PATH     tree cache file (default wordle-tree.bin)
+  --root WORD      fixed first guess, or auto for the entropy pick
+  --rounds N       optimizer rounds (default 6)
+  --no-cache       ignore any cached tree
+  --no-bench       skip the benchmark
+  --answers-only   ignore the extra guess list
+  FEEDBACK         5 chars of g/y/b for the first guess, prints the next one
 ";
 
 #[derive(Debug)]
-pub(crate) struct Opt {
-    pub answers: String,
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "cli flags are independent switches"
+)]
+pub struct Opt {
+    pub list: String,
     pub allowed: String,
     pub cache: String,
+    pub root: Option<String>,
+    pub rounds: Option<usize>,
     pub benchmark: bool,
     pub no_cache: bool,
     pub help: bool,
-    pub rounds: usize,
+    pub answers_only: bool,
     pub feedback: String,
 }
 
 impl Default for Opt {
     fn default() -> Self {
         Self {
-            answers: "data/answers.txt".into(),
+            list: "data/answers.txt".into(),
             allowed: "data/guesses.txt".into(),
             cache: "wordle-tree.bin".into(),
+            root: None,
+            rounds: None,
             benchmark: true,
             no_cache: false,
             help: false,
-            rounds: 6,
+            answers_only: false,
             feedback: String::new(),
         }
     }
 }
 
-pub(crate) fn parse_args() -> Opt {
+pub fn parse<I: Iterator<Item = String>>(args: I) -> std::result::Result<Opt, String> {
     let mut o = Opt::default();
-    let mut it = std::env::args().skip(1);
+    let mut it = args.peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--no-bench" => o.benchmark = false,
-            "--rounds" => {
-                let raw = it.next().unwrap_or_default();
-                o.rounds = if let Ok(v) = raw.parse::<usize>() {
-                    v
-                } else {
-                    eprintln!("error: --rounds wants a number, got '{raw}'");
-                    eprint!("{USAGE}");
-                    std::process::exit(2);
-                };
-            }
             "--no-cache" => o.no_cache = true,
-            "--cache" => o.cache = it.next().unwrap_or_default(),
-            "--answers" => o.answers = it.next().unwrap_or_default(),
-            "--allowed" => o.allowed = it.next().unwrap_or_default(),
+            "--answers-only" => o.answers_only = true,
             "-h" | "--help" => o.help = true,
-            s if !s.starts_with('-') && o.feedback.is_empty() => o.feedback.push_str(s),
-            _ => {}
+            "--rounds" => o.rounds = Some(number(&mut it, "--rounds")?),
+            "--cache" => o.cache = value(&mut it, "--cache")?,
+            "--list" => o.list = value(&mut it, "--list")?,
+            "--allowed" => o.allowed = value(&mut it, "--allowed")?,
+            "--root" => o.root = Some(value(&mut it, "--root")?),
+            s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
+            s => {
+                if !o.feedback.is_empty() {
+                    return Err("only one feedback string is accepted".into());
+                }
+                o.feedback.push_str(s);
+            }
         }
     }
     if !o.feedback.is_empty() {
+        if parse_feedback(&o.feedback).is_none() {
+            return Err("feedback must be exactly 5 characters of g, y or b".into());
+        }
         o.benchmark = false;
     }
-    o
+    Ok(o)
 }
 
-pub(crate) fn report<W: Write>(b: &Bench, n: usize, secs: f64, w: &mut W) -> Result<()> {
+fn value<I: Iterator<Item = String>>(
+    it: &mut I,
+    name: &str,
+) -> std::result::Result<String, String> {
+    it.next()
+        .ok_or_else(|| format!("option {name} needs a value"))
+}
+
+fn number<I: Iterator<Item = String>>(
+    it: &mut I,
+    name: &str,
+) -> std::result::Result<usize, String> {
+    let raw = value(it, name)?;
+    raw.parse::<usize>()
+        .map_err(|_| format!("option {name} wants a number, got '{raw}'"))
+}
+
+pub fn report<W: Write>(b: &Bench, n: usize, secs: f64, w: &mut W) -> Result<()> {
     let mut hist = [0u32; 17];
     for &c in &b.counts {
         if let Ok(i) = usize::try_from(c)
@@ -115,15 +151,15 @@ pub(crate) fn report<W: Write>(b: &Bench, n: usize, secs: f64, w: &mut W) -> Res
     Ok(())
 }
 
-pub(crate) fn answer_feedback<W: Write>(
-    fb: &str,
-    tree: &Tree,
-    guesses: &[u64],
-    w: &mut W,
-) -> Result<()> {
+pub fn answer_feedback<W: Write>(fb: &str, tree: &Tree, guesses: &[u64], w: &mut W) -> Result<()> {
     let Some(pat) = parse_feedback(fb) else {
         return Err(Error::BadFeedback(fb.to_owned()));
     };
+    if pat == ALL_GREEN {
+        let g = tree.guess_at(0);
+        writeln!(w, "{}", crate::encode::decode(guesses[g as usize]))?;
+        return Ok(());
+    }
     let next = tree.lookup(0, pat);
     if next == NONE {
         return Err(Error::NoMatch);
@@ -131,12 +167,12 @@ pub(crate) fn answer_feedback<W: Write>(
     writeln!(
         w,
         "{}",
-        wordle_solver::encode::decode(guesses[tree.guess_at(next) as usize])
+        crate::encode::decode(guesses[tree.guess_at(next) as usize])
     )?;
     Ok(())
 }
 
-pub(crate) fn interactive<W: Write>(tree: &Tree, guesses: &[u64], w: &mut W) -> Result<()> {
+pub fn interactive<W: Write>(tree: &Tree, guesses: &[u64], w: &mut W) -> Result<()> {
     writeln!(
         w,
         "\n=== interactive ===\nfeedback: 5 chars, g=green y=yellow b=gray (q quits)"
@@ -151,7 +187,7 @@ pub(crate) fn interactive<W: Write>(tree: &Tree, guesses: &[u64], w: &mut W) -> 
             writeln!(
                 w,
                 "\n  guess: {}  <- answer",
-                wordle_solver::encode::decode(guesses[tree.guess_at(node) as usize])
+                crate::encode::decode(guesses[tree.guess_at(node) as usize])
             )?;
             break;
         }
@@ -159,7 +195,7 @@ pub(crate) fn interactive<W: Write>(tree: &Tree, guesses: &[u64], w: &mut W) -> 
         write!(
             w,
             "  guess: {}\n  feedback: ",
-            wordle_solver::encode::decode(guesses[tree.guess_at(node) as usize])
+            crate::encode::decode(guesses[tree.guess_at(node) as usize])
         )?;
         w.flush()?;
 

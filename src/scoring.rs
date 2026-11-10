@@ -1,25 +1,37 @@
-use crate::types::NUM_PATTERNS;
+use crate::types::{ALL_GREEN, NUM_PATTERNS};
 
 #[derive(Debug)]
 pub struct ScoreTable {
     lut: Vec<f64>,
+    singleton_cost: f64,
 }
 
 impl ScoreTable {
     #[must_use]
     pub fn entropy(max_count: usize) -> Self {
+        Self::green_aware(max_count, 0.0, false)
+    }
+
+    #[must_use]
+    pub fn green_aware(max_count: usize, lambda: f64, on: bool) -> Self {
         let mut lut = Vec::with_capacity(max_count + 1);
         lut.push(0.0);
         for c in 1..=max_count {
             let f = c as f64;
-            lut.push(f * f.log2());
+            lut.push(f * f.log2() + lambda * f * f);
         }
-        Self { lut }
+        Self {
+            lut,
+            singleton_cost: if on { 1.0 } else { 0.0 },
+        }
     }
 
     #[must_use]
-    pub fn from_lut(lut: Vec<f64>) -> Self {
-        Self { lut }
+    pub fn from_lut(lut: Vec<f64>, singleton_cost: f64) -> Self {
+        Self {
+            lut,
+            singleton_cost,
+        }
     }
 
     #[must_use]
@@ -27,12 +39,18 @@ impl ScoreTable {
     pub fn bucket(&self, c: usize) -> f64 {
         self.lut[c]
     }
+
+    #[must_use]
+    #[inline]
+    pub fn singleton_penalty(&self) -> f64 {
+        self.singleton_cost
+    }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Histogram {
     counts: [u16; NUM_PATTERNS],
-    dirty: [u16; NUM_PATTERNS],
+    dirty: [u8; NUM_PATTERNS],
     dirty_len: u32,
     max_bucket: u16,
 }
@@ -63,7 +81,7 @@ impl Histogram {
         let c = &mut self.counts[p as usize];
         *c += 1;
         if *c == 1 {
-            self.dirty[self.dirty_len as usize] = u16::from(p);
+            self.dirty[self.dirty_len as usize] = p;
             self.dirty_len += 1;
         }
         if *c > self.max_bucket {
@@ -76,7 +94,12 @@ impl Histogram {
     pub fn score(&self, table: &ScoreTable) -> f64 {
         let mut s = 0.0f64;
         for i in 0..self.dirty_len as usize {
-            s += table.bucket(usize::from(self.counts[self.dirty[i] as usize]));
+            let p = self.dirty[i] as usize;
+            let c = self.counts[p];
+            s += table.bucket(usize::from(c));
+            if c == 1 && p != ALL_GREEN as usize {
+                s += table.singleton_cost;
+            }
         }
         s
     }

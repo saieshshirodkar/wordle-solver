@@ -29,9 +29,68 @@ fn entropy_is_monotonic() {
 
 #[test]
 fn from_lut_preserves_the_supplied_values() {
-    let t = ScoreTable::from_lut(vec![0.0, 1.5, 2.5, 3.5]);
+    let t = ScoreTable::from_lut(vec![0.0, 1.5, 2.5, 3.5], 0.0);
     assert_eq!(t.bucket(1), 1.5);
     assert_eq!(t.bucket(3), 3.5);
+}
+
+#[test]
+fn from_lut_keeps_the_singleton_penalty() {
+    let t = ScoreTable::from_lut(vec![0.0, 1.0], 0.75);
+    assert_eq!(t.singleton_penalty(), 0.75);
+}
+
+#[test]
+fn entropy_has_no_singleton_penalty() {
+    assert_eq!(ScoreTable::entropy(8).singleton_penalty(), 0.0);
+}
+
+#[test]
+fn green_aware_turns_the_singleton_penalty_on() {
+    assert_eq!(
+        ScoreTable::green_aware(8, 0.0, true).singleton_penalty(),
+        1.0
+    );
+    assert_eq!(
+        ScoreTable::green_aware(8, 0.0, false).singleton_penalty(),
+        0.0
+    );
+}
+
+#[test]
+fn lambda_bends_the_bucket_costs_upwards() {
+    let plain = ScoreTable::green_aware(16, 0.0, false);
+    let bent = ScoreTable::green_aware(16, 1.0, false);
+    for c in 1..=16usize {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "asserting against the lambda closed form needs f64 math"
+        )]
+        let want = c as f64 * (c as f64).log2() + c as f64 * c as f64;
+        assert!((bent.bucket(c) - want).abs() < 1e-9, "bucket {c}");
+        assert!(bent.bucket(c) > plain.bucket(c), "bucket {c}");
+    }
+}
+
+#[test]
+fn a_singleton_penalty_sinks_a_lone_answer() {
+    let plain = ScoreTable::from_lut(vec![0.0, 1.0, 2.0, 3.0], 0.0);
+    let penal = ScoreTable::from_lut(vec![0.0, 1.0, 2.0, 3.0], 1.0);
+    let mut h = Histogram::new();
+    h.add(0);
+    h.add(0);
+    h.add(7);
+    h.add(7);
+    assert_eq!(h.score(&plain), 4.0);
+    assert_eq!(h.score(&penal), 4.0);
+
+    let mut one = Histogram::new();
+    one.add(0);
+    one.add(0);
+    one.add(0);
+    one.add(7);
+    assert_eq!(one.score(&plain), 4.0);
+    assert_eq!(one.score(&penal), 5.0);
 }
 
 #[test]
@@ -72,7 +131,7 @@ fn histogram_reuse_after_reset_is_correct() {
 
 #[test]
 fn histogram_score_sums_the_occupied_buckets() {
-    let table = ScoreTable::from_lut(vec![0.0, 1.0, 2.0, 3.0, 4.0]);
+    let table = ScoreTable::from_lut(vec![0.0, 1.0, 2.0, 3.0, 4.0], 0.0);
     let mut h = Histogram::new();
     h.add(0);
     h.add(0);

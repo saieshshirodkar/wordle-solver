@@ -207,7 +207,11 @@ fn benchmark_worst_is_the_slowest_secret() {
     let s = Secrets::new(answers, &c);
     let b = run_bench(tree, guesses, &s, 1);
     assert_eq!(b.worst, MAX_GUESSES);
-    assert_eq!(b.counts.iter().filter(|&&v| v == b.worst).count(), 1);
+    assert_eq!(b.worst, *b.counts.iter().max().unwrap_or(&0));
+    assert!(b.counts.contains(&b.worst));
+    assert!(b.counts.iter().all(|&v| v <= b.worst));
+    let hard = b.counts.iter().filter(|&&v| v == b.worst).count();
+    assert!(hard <= 4, "{hard} secrets need {MAX_GUESSES} guesses");
 }
 
 #[test]

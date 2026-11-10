@@ -5,6 +5,8 @@
 
 mod builder;
 mod cache;
+mod cli;
+mod config;
 mod encode;
 mod error;
 mod fmt;

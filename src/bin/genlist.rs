@@ -3,77 +3,76 @@ use std::process::ExitCode;
 
 use wordle_solver::types::WORD_LEN;
 
-struct Stats {
-    lines: u64,
-    kept: u64,
-    wrong_case: u64,
-    wrong_len: u64,
-}
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [dictionary, output] = args.as_slice() else {
-        eprintln!("usage: genlist <dictionary> <output>");
+    if args.len() < 2 {
+        eprintln!("usage: genlist <dictionary>... <output>");
         return ExitCode::from(2);
-    };
+    }
+    let (sources, output) = args.split_at(args.len() - 1);
+    let output = &output[0];
 
-    let text = match std::fs::read_to_string(dictionary) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("cannot read {dictionary}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let mut words: BTreeSet<[u8; WORD_LEN]> = BTreeSet::new();
+    let mut scanned = 0u64;
+    let mut wrong_case = 0u64;
+    let mut wrong_len = 0u64;
 
-    let mut words: BTreeSet<&str> = BTreeSet::new();
-    let mut stats = Stats {
-        lines: 0,
-        kept: 0,
-        wrong_case: 0,
-        wrong_len: 0,
-    };
-
-    for raw in text.as_bytes().split(|&b| b == b'\n') {
-        let line = match raw.strip_suffix(b"\r") {
-            Some(stripped) => stripped,
-            None => raw,
+    for path in sources {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("cannot read {path}: {e}");
+                return ExitCode::FAILURE;
+            }
         };
-        if line.is_empty() {
-            continue;
-        }
-        stats.lines += 1;
 
-        if line.len() != WORD_LEN {
-            stats.wrong_len += 1;
-            continue;
-        }
-        let Some(word) = std::str::from_utf8(line).ok() else {
-            stats.wrong_case += 1;
-            continue;
-        };
-        if wordle_solver::encode::try_encode(word).is_none() {
-            stats.wrong_case += 1;
-            continue;
-        }
+        let mut here = 0u64;
+        for raw in text.as_bytes().split(|&b| b == b'\n') {
+            let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+            if line.is_empty() {
+                continue;
+            }
+            here += 1;
 
-        words.insert(word);
+            if line.len() != WORD_LEN {
+                wrong_len += 1;
+                continue;
+            }
+            let Ok(bytes) = <[u8; WORD_LEN]>::try_from(line) else {
+                wrong_case += 1;
+                continue;
+            };
+            if wordle_solver::encode::try_encode(std::str::from_utf8(&bytes).unwrap_or_default())
+                .is_none()
+            {
+                wrong_case += 1;
+                continue;
+            }
+            words.insert(bytes);
+        }
+        scanned += here;
+        eprintln!("{path}: {here} lines");
     }
 
-    stats.kept = words.len() as u64;
     if words.is_empty() {
-        eprintln!("no {WORD_LEN}-letter words found in {dictionary}");
+        eprintln!("no {WORD_LEN}-letter words found");
         return ExitCode::FAILURE;
     }
 
-    let body = words.iter().copied().collect::<Vec<_>>().join("\n");
-    if let Err(e) = std::fs::write(output, body + "\n") {
+    let mut body = String::with_capacity(words.len() * (WORD_LEN + 1));
+    for w in &words {
+        body.push_str(std::str::from_utf8(w).unwrap_or_default());
+        body.push('\n');
+    }
+    if let Err(e) = std::fs::write(output, body) {
         eprintln!("cannot write {output}: {e}");
         return ExitCode::FAILURE;
     }
 
     eprintln!(
-        "{dictionary}: {} lines, {} usable, {} wrong length, {} non a-z",
-        stats.lines, stats.kept, stats.wrong_len, stats.wrong_case
+        "{scanned} lines across {} dictionaries, {} usable, {wrong_len} wrong length, {wrong_case} non a-z",
+        sources.len(),
+        words.len()
     );
     eprintln!("wrote {output}");
     ExitCode::SUCCESS

@@ -9,7 +9,12 @@ impl Builder {
         self.tree.root_cost()
     }
 
-    pub(super) fn fit_value_function(tree: &Tree, max_n: usize) -> ScoreTable {
+    pub(super) fn fit_value_function(
+        tree: &Tree,
+        max_n: usize,
+        lambda: f64,
+        green: bool,
+    ) -> ScoreTable {
         let cost = tree.costs();
 
         let mut sum = vec![0.0f64; max_n + 1];
@@ -57,7 +62,12 @@ impl Builder {
             }
         }
 
-        let lut: Vec<f64> = (0..=max_n).map(|w| w as f64 * h[w]).collect();
-        ScoreTable::from_lut(lut)
+        let lut: Vec<f64> = (0..=max_n)
+            .map(|w| {
+                let f = w as f64;
+                f * h[w] + lambda * f * f
+            })
+            .collect();
+        ScoreTable::from_lut(lut, if green { 1.0 } else { 0.0 })
     }
 }

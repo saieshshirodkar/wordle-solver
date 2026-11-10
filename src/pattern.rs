@@ -22,10 +22,9 @@ pub fn pattern(guess: Word, target: Word, pre: &Counts) -> u8 {
     let mut t = target;
     for p in POW3 {
         let gc = (g & 0xFF) as usize;
-        if gc == (t & 0xFF) as usize {
-            pat += 2 * p;
-            cnt[gc] -= 1;
-        }
+        let green = u16::from(gc == (t & 0xFF) as usize);
+        pat += green * 2 * p;
+        cnt[gc] -= green as u8;
         g >>= 8;
         t >>= 8;
     }
@@ -34,10 +33,10 @@ pub fn pattern(guess: Word, target: Word, pre: &Counts) -> u8 {
     t = target;
     for p in POW3 {
         let gc = (g & 0xFF) as usize;
-        if gc != (t & 0xFF) as usize && cnt[gc] != 0 {
-            pat += p;
-            cnt[gc] -= 1;
-        }
+        let green = u16::from(gc == (t & 0xFF) as usize);
+        let take = u16::from((cnt[gc] != 0) && (green == 0));
+        pat += take * p;
+        cnt[gc] -= take as u8;
         g >>= 8;
         t >>= 8;
     }

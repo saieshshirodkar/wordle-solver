@@ -1,22 +1,42 @@
+use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::tree::Tree;
 use crate::types::Word;
 
 const MAGIC: &[u8; 8] = b"WDLR4\0\0\0";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const HEADER_LEN: usize = 56;
 const NODE_STRIDE: usize = 11;
 const MAX_NODES: u32 = 65_535;
 const MAX_EDGES: u32 = MAX_NODES * 64;
 
+pub const BUILD_ID: u32 = 1;
+
+fn mix(h: &mut u64, v: u64) {
+    for b in v.to_le_bytes() {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x100_0000_01b3);
+    }
+}
+
 #[must_use]
-pub fn hash_lists(probes: &[Word], answers: &[Word]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for w in probes.iter().chain(answers.iter()) {
-        for b in w.to_le_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x100_0000_01b3);
+pub fn hash_inputs(probes: &[Word], answers: &[Word], config: &Config) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325;
+    mix(&mut h, u64::from(BUILD_ID));
+    mix(&mut h, u64::try_from(config.rounds).unwrap_or(u64::MAX));
+    mix(&mut h, config.lambda.to_bits());
+    mix(&mut h, u64::from(config.green));
+    match &config.root {
+        Some(w) => {
+            mix(&mut h, 1);
+            for b in w.as_bytes() {
+                mix(&mut h, u64::from(*b));
+            }
         }
+        None => mix(&mut h, 0),
+    }
+    for w in probes.iter().chain(answers.iter()) {
+        mix(&mut h, *w);
     }
     h
 }
@@ -40,7 +60,7 @@ fn get_u64(buf: &[u8], at: usize) -> u64 {
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Meta {
-    pub list_hash: u64,
+    pub input_hash: u64,
     pub num_probes: u32,
     pub num_answers: u32,
     pub worst: i32,
@@ -51,7 +71,7 @@ impl Meta {
     #[must_use]
     pub fn new(probes: usize, answers: usize, worst: i32, total: i64) -> Self {
         Self {
-            list_hash: 0,
+            input_hash: 0,
             num_probes: probes as u32,
             num_answers: answers as u32,
             worst,
@@ -61,7 +81,7 @@ impl Meta {
 
     #[must_use]
     pub fn matches(&self, hash: u64, probes: usize, answers: usize) -> bool {
-        self.list_hash == hash
+        self.input_hash == hash
             && self.num_probes as usize == probes
             && self.num_answers as usize == answers
     }
@@ -75,7 +95,7 @@ pub fn save(path: &str, tree: &Tree, meta: &Meta) -> Result<()> {
     h[20..24].copy_from_slice(&meta.num_probes.to_le_bytes());
     h[24..28].copy_from_slice(&meta.num_answers.to_le_bytes());
     h[28..32].copy_from_slice(&u32::try_from(meta.worst).unwrap_or(0).to_le_bytes());
-    h[36..44].copy_from_slice(&meta.list_hash.to_le_bytes());
+    h[36..44].copy_from_slice(&meta.input_hash.to_le_bytes());
     h[44..52].copy_from_slice(&u64::try_from(meta.total).unwrap_or(0).to_le_bytes());
 
     let nodes = tree.node_count();
@@ -111,7 +131,7 @@ pub fn load(path: &str, hash: u64, probes: usize, answers: usize) -> Result<Opti
     let nodes = get_u32(&buf, 12);
     let edges = get_u32(&buf, 16);
     let meta = Meta {
-        list_hash: get_u64(&buf, 36),
+        input_hash: get_u64(&buf, 36),
         num_probes: get_u32(&buf, 20),
         num_answers: get_u32(&buf, 24),
         worst: i32::try_from(get_u32(&buf, 28)).unwrap_or(0),

@@ -6,6 +6,8 @@
 
 pub mod builder;
 pub mod cache;
+pub mod cli;
+pub mod config;
 pub mod encode;
 pub mod error;
 pub mod fmt;

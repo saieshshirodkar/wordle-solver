@@ -93,11 +93,18 @@ pub struct Bench {
 }
 
 #[must_use]
-pub fn run_bench(tree: &Tree, guesses: &[Word], s: &Secrets<'_>, threads: usize) -> Bench {
+pub fn run_bench(tree: &Tree, guesses: &[Word], s: &Secrets<'_>, lanes: usize) -> Bench {
     let n = s.len();
-    let lanes = threads.max(1);
+    let lanes = lanes.max(1).min(n.max(1));
     let chunk = n.div_ceil(lanes);
     let mut counts = vec![-1i32; n];
+
+    if lanes == 1 {
+        for (i, slot) in counts.iter_mut().enumerate() {
+            *slot = walk(tree, guesses, s, i);
+        }
+        return summarise(counts);
+    }
 
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..lanes)
@@ -122,6 +129,11 @@ pub fn run_bench(tree: &Tree, guesses: &[Word], s: &Secrets<'_>, threads: usize)
         }
     });
 
+    summarise(counts)
+}
+
+fn summarise(counts: Vec<i32>) -> Bench {
+    let n = counts.len();
     let mut total: i64 = 0;
     let mut worst = 0;
     let mut solved = 0usize;

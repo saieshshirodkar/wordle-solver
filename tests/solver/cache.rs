@@ -1,7 +1,10 @@
-use wordle_solver::cache::{Meta, hash_lists, load, save};
+use wordle_solver::cache::{Meta, hash_inputs, load, save};
+use wordle_solver::config::Config;
 use wordle_solver::solver::{secrets, walk};
 
 use super::{optimized2, optimized4, temp};
+
+const VERSION: u32 = 6;
 
 fn roundtrip(rounds: usize) -> &'static (wordle_solver::tree::Tree, Vec<u64>, Vec<u64>) {
     if rounds == 2 {
@@ -11,30 +14,43 @@ fn roundtrip(rounds: usize) -> &'static (wordle_solver::tree::Tree, Vec<u64>, Ve
     }
 }
 
+fn cfg() -> Config {
+    Config::default()
+}
+
 #[test]
 fn hash_is_stable_for_the_same_input() {
     let a = vec![1u64, 2, 3];
     let b = vec![4u64, 5];
-    assert_eq!(hash_lists(&a, &b), hash_lists(&a, &b));
+    assert_eq!(hash_inputs(&a, &b, &cfg()), hash_inputs(&a, &b, &cfg()));
 }
 
 #[test]
 fn hash_separates_different_lists() {
-    assert_ne!(hash_lists(&[1, 2], &[3]), hash_lists(&[1, 3], &[2]));
-    assert_ne!(hash_lists(&[1], &[2]), hash_lists(&[2], &[1]));
-    assert_ne!(hash_lists(&[1, 2], &[]), hash_lists(&[2], &[1]));
+    assert_ne!(
+        hash_inputs(&[1, 2], &[3], &cfg()),
+        hash_inputs(&[1, 3], &[2], &cfg())
+    );
+    assert_ne!(
+        hash_inputs(&[1], &[2], &cfg()),
+        hash_inputs(&[2], &[1], &cfg())
+    );
+    assert_ne!(
+        hash_inputs(&[1, 2], &[], &cfg()),
+        hash_inputs(&[2], &[1], &cfg())
+    );
 }
 
 #[test]
 fn hash_only_covers_the_concatenation() {
     assert_eq!(
-        hash_lists(&[1, 2, 3], &[4]),
-        hash_lists(&[1, 2], &[3, 4]),
+        hash_inputs(&[1, 2, 3], &[4], &cfg()),
+        hash_inputs(&[1, 2], &[3, 4], &cfg()),
         "the split between probes and answers is not hashed; Meta::matches covers it"
     );
     assert_eq!(
-        hash_lists(&[1], &[]),
-        hash_lists(&[], &[1]),
+        hash_inputs(&[1], &[], &cfg()),
+        hash_inputs(&[], &[1], &cfg()),
         "the split is not hashed"
     );
 }
@@ -44,7 +60,55 @@ fn hash_responds_to_a_single_changed_word() {
     let base: Vec<u64> = (1..100).collect();
     let mut changed = base.clone();
     changed[42] = 999;
-    assert_ne!(hash_lists(&base, &[]), hash_lists(&changed, &[]));
+    assert_ne!(
+        hash_inputs(&base, &[], &cfg()),
+        hash_inputs(&changed, &[], &cfg())
+    );
+}
+
+#[test]
+fn hash_responds_to_the_root_word() {
+    let mut a = cfg();
+    a.root = Some("trace".into());
+    let mut b = cfg();
+    b.root = Some("raise".into());
+    assert_ne!(hash_inputs(&[], &[], &a), hash_inputs(&[], &[], &b));
+}
+
+#[test]
+fn hash_responds_to_the_round_count() {
+    let mut a = cfg();
+    a.rounds = 1;
+    let mut b = cfg();
+    b.rounds = 2;
+    assert_ne!(hash_inputs(&[], &[], &a), hash_inputs(&[], &[], &b));
+}
+
+#[test]
+fn hash_responds_to_the_lambda() {
+    let mut a = cfg();
+    a.lambda = 0.0;
+    let mut b = cfg();
+    b.lambda = 0.5;
+    assert_ne!(hash_inputs(&[], &[], &a), hash_inputs(&[], &[], &b));
+}
+
+#[test]
+fn hash_responds_to_the_green_penalty() {
+    let mut a = cfg();
+    a.green = false;
+    let mut b = cfg();
+    b.green = true;
+    assert_ne!(hash_inputs(&[], &[], &a), hash_inputs(&[], &[], &b));
+}
+
+#[test]
+fn hash_responds_to_an_auto_root() {
+    let mut a = cfg();
+    a.root = Some("trace".into());
+    let mut b = cfg();
+    b.root = None;
+    assert_ne!(hash_inputs(&[], &[], &a), hash_inputs(&[], &[], &b));
 }
 
 #[test]
@@ -54,13 +118,13 @@ fn meta_records_its_inputs() {
     assert_eq!(usize::try_from(m.num_answers).unwrap_or(0), 2315);
     assert_eq!(m.worst, 6);
     assert_eq!(m.total, 7949);
-    assert_eq!(m.list_hash, 0);
+    assert_eq!(m.input_hash, 0);
 }
 
 #[test]
 fn meta_matches_only_on_hash_and_counts() {
     let mut m = Meta::new(10, 20, 6, 100);
-    m.list_hash = 0xDEAD_BEEF;
+    m.input_hash = 0xDEAD_BEEF;
     assert!(m.matches(0xDEAD_BEEF, 10, 20));
     assert!(!m.matches(0x1234, 10, 20));
     assert!(!m.matches(0xDEAD_BEEF, 11, 20));
@@ -69,16 +133,18 @@ fn meta_matches_only_on_hash_and_counts() {
 
 #[test]
 fn meta_matches_ignores_worst_and_total() {
-    let a = Meta::new(10, 20, 6, 100);
-    let b = Meta::new(10, 20, 1, 1);
-    assert!(a.matches(b.list_hash, 10, 20));
-    assert!(b.matches(a.list_hash, 10, 20));
+    let mut a = Meta::new(10, 20, 6, 100);
+    a.input_hash = 7;
+    let mut b = Meta::new(10, 20, 1, 1);
+    b.input_hash = 7;
+    assert!(a.matches(b.input_hash, 10, 20));
+    assert!(b.matches(a.input_hash, 10, 20));
 }
 
 #[test]
 fn default_meta_is_empty() {
     let m = Meta::default();
-    assert_eq!(m.list_hash, 0);
+    assert_eq!(m.input_hash, 0);
     assert_eq!(m.num_probes, 0);
     assert_eq!(m.num_answers, 0);
     assert_eq!(m.worst, 0);
@@ -92,9 +158,9 @@ fn roundtrip_is_lossless() {
 
     let (tree, guesses, answers) = optimized2();
     let probes = &guesses[..guesses.len() - answers.len()];
-    let hash = hash_lists(probes, answers);
+    let hash = hash_inputs(probes, answers, &cfg());
     let mut meta = Meta::new(probes.len(), answers.len(), WORST, TOTAL);
-    meta.list_hash = hash;
+    meta.input_hash = hash;
     let p = temp("wordle-rs-cache-roundtrip.bin");
 
     save(&p, tree, &meta).unwrap_or_else(|e| panic!("{e}"));
@@ -109,7 +175,7 @@ fn roundtrip_is_lossless() {
     assert_eq!(loaded.pattern, tree.pattern);
     assert_eq!(loaded.child, tree.child);
     assert_eq!(loaded.weight, tree.weight);
-    assert_eq!(back.list_hash, hash);
+    assert_eq!(back.input_hash, hash);
     assert_eq!(back.worst, WORST);
     assert_eq!(back.total, TOTAL);
     assert_eq!(usize::try_from(back.num_probes).unwrap_or(0), probes.len());
@@ -123,9 +189,9 @@ fn roundtrip_is_lossless() {
 fn a_loaded_tree_solves_identically() {
     let (tree, guesses, answers) = optimized2();
     let probes = &guesses[..guesses.len() - answers.len()];
-    let hash = hash_lists(probes, answers);
+    let hash = hash_inputs(probes, answers, &cfg());
     let mut meta = Meta::new(probes.len(), answers.len(), 6, 8020);
-    meta.list_hash = hash;
+    meta.input_hash = hash;
     let p = temp("wordle-rs-cache-equiv.bin");
 
     save(&p, tree, &meta).unwrap_or_default();
@@ -188,7 +254,7 @@ fn header_with(version: u32, nodes: u32, edges: u32, hash: u64) -> Vec<u8> {
 #[test]
 fn a_version_mismatch_is_rejected() {
     let p = temp("wordle-rs-cache-version.bin");
-    std::fs::write(&p, header_with(4, 1, 0, 0)).unwrap_or_default();
+    std::fs::write(&p, header_with(VERSION - 1, 1, 0, 0)).unwrap_or_default();
     assert!(load(&p, 0, 0, 0).unwrap_or_default().is_none());
     let _ = std::fs::remove_file(&p);
 }
@@ -196,7 +262,7 @@ fn a_version_mismatch_is_rejected() {
 #[test]
 fn a_zero_node_count_is_rejected() {
     let p = temp("wordle-rs-cache-nodes.bin");
-    std::fs::write(&p, header_with(5, 0, 0, 0)).unwrap_or_default();
+    std::fs::write(&p, header_with(VERSION, 0, 0, 0)).unwrap_or_default();
     assert!(load(&p, 0, 0, 0).unwrap_or_default().is_none());
     let _ = std::fs::remove_file(&p);
 }
@@ -204,7 +270,7 @@ fn a_zero_node_count_is_rejected() {
 #[test]
 fn an_absurd_node_count_is_rejected() {
     let p = temp("wordle-rs-cache-absurd.bin");
-    std::fs::write(&p, header_with(5, u32::MAX, 0, 0)).unwrap_or_default();
+    std::fs::write(&p, header_with(VERSION, u32::MAX, 0, 0)).unwrap_or_default();
     assert!(load(&p, 0, 0, 0).unwrap_or_default().is_none());
     let _ = std::fs::remove_file(&p);
 }
@@ -212,7 +278,7 @@ fn an_absurd_node_count_is_rejected() {
 #[test]
 fn a_truncated_body_is_rejected() {
     let p = temp("wordle-rs-cache-truncated.bin");
-    std::fs::write(&p, header_with(5, 10, 10, 0)).unwrap_or_default();
+    std::fs::write(&p, header_with(VERSION, 10, 10, 0)).unwrap_or_default();
     assert!(load(&p, 0, 0, 0).unwrap_or_default().is_none());
     let _ = std::fs::remove_file(&p);
 }
@@ -221,9 +287,9 @@ fn a_truncated_body_is_rejected() {
 fn a_wrong_hash_is_rejected() {
     let (tree, guesses, answers) = optimized2();
     let probes = &guesses[..guesses.len() - answers.len()];
-    let hash = hash_lists(probes, answers);
+    let hash = hash_inputs(probes, answers, &cfg());
     let mut meta = Meta::new(probes.len(), answers.len(), 6, 8020);
-    meta.list_hash = hash;
+    meta.input_hash = hash;
     let p = temp("wordle-rs-cache-hash.bin");
 
     save(&p, tree, &meta).unwrap_or_default();
@@ -246,12 +312,43 @@ fn a_wrong_hash_is_rejected() {
 }
 
 #[test]
+fn a_changed_config_invalidates_the_cache() {
+    let (tree, guesses, answers) = optimized2();
+    let probes = &guesses[..guesses.len() - answers.len()];
+    let hash = hash_inputs(probes, answers, &cfg());
+    let mut meta = Meta::new(probes.len(), answers.len(), 6, 8020);
+    meta.input_hash = hash;
+    let p = temp("wordle-rs-cache-config.bin");
+
+    save(&p, tree, &meta).unwrap_or_default();
+
+    let mut other = cfg();
+    other.root = Some("raise".into());
+    let other_hash = hash_inputs(probes, answers, &other);
+    assert_ne!(hash, other_hash);
+    assert!(
+        load(&p, other_hash, probes.len(), answers.len())
+            .unwrap_or_default()
+            .is_none(),
+        "a different root word must not reuse the cached tree"
+    );
+
+    assert!(
+        load(&p, hash, probes.len(), answers.len())
+            .unwrap_or_default()
+            .is_some(),
+        "the original config must still hit"
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
 fn a_structurally_invalid_body_is_rejected() {
     let (tree, guesses, answers) = optimized2();
     let probes = &guesses[..guesses.len() - answers.len()];
-    let hash = hash_lists(probes, answers);
+    let hash = hash_inputs(probes, answers, &cfg());
     let mut meta = Meta::new(probes.len(), answers.len(), 6, 8020);
-    meta.list_hash = hash;
+    meta.input_hash = hash;
     let p = temp("wordle-rs-cache-invalid.bin");
 
     save(&p, tree, &meta).unwrap_or_default();

@@ -2,65 +2,47 @@ use wordle_solver::error::Error;
 use wordle_solver::types::Word;
 use wordle_solver::wordlist::load_words;
 
-use super::{answers, probes, temp};
+use super::{answers, temp};
 
 #[test]
-fn loads_the_curated_lists() {
+fn loads_the_word_list() {
     let a = answers();
-    let p = probes();
     assert_eq!(a.len(), 2315, "official Wordle answer list");
-    assert_eq!(p.len(), 10657, "official non-answer guess list");
 }
 
 #[test]
-fn the_two_lists_are_disjoint_and_total_12972() {
-    let a = answers();
-    let p = probes();
-    assert_eq!(
-        a.len() + p.len(),
-        12_972,
-        "the official allowed-guess count is 12972"
-    );
-    for w in &p {
-        assert!(!a.contains(w), "probe list overlaps the answer list");
-    }
-}
+fn the_list_is_ordered_and_unique() {
+    let words: Vec<String> = answers()
+        .iter()
+        .copied()
+        .map(wordle_solver::encode::decode)
+        .collect();
+    let mut sorted = words.clone();
+    sorted.sort();
+    assert_eq!(words, sorted, "list is not in sorted order");
 
-#[test]
-fn the_lists_are_ordered_and_unique() {
-    for list in [answers(), probes()] {
-        let words: Vec<String> = list
-            .iter()
-            .copied()
-            .map(wordle_solver::encode::decode)
-            .collect();
-        let mut sorted = words.clone();
-        sorted.sort();
-        assert_eq!(words, sorted, "list is not in sorted order");
-
-        let mut dedup = words.clone();
-        dedup.dedup();
-        assert_eq!(words, dedup, "list contains duplicates");
-    }
+    let mut dedup = words.clone();
+    dedup.dedup();
+    assert_eq!(words, dedup, "list contains duplicates");
 }
 
 #[test]
 fn every_word_is_five_lowercase_letters() {
-    for list in [answers(), probes()] {
-        for &w in &list {
-            let s = wordle_solver::encode::decode(w);
-            assert_eq!(s.len(), 5, "{s}");
-            assert!(s.bytes().all(|b| b.is_ascii_lowercase()), "{s}");
-        }
+    for &w in &answers() {
+        let s = wordle_solver::encode::decode(w);
+        assert_eq!(s.len(), 5, "{s}");
+        assert!(s.bytes().all(|b| b.is_ascii_lowercase()), "{s}");
     }
 }
 
 #[test]
 fn files_end_with_a_newline() {
-    for path in ["data/answers.txt", "data/guesses.txt"] {
-        let raw = std::fs::read(path).unwrap_or_default();
-        assert_eq!(raw.last(), Some(&b'\n'), "{path} has no trailing newline");
-    }
+    let raw = std::fs::read("data/answers.txt").unwrap_or_default();
+    assert_eq!(
+        raw.last(),
+        Some(&b'\n'),
+        "answers.txt has no trailing newline"
+    );
 }
 
 #[test]
