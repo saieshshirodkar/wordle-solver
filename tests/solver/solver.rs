@@ -54,7 +54,13 @@ fn a_one_shot_secret_costs_one() {
     let cheap: Vec<usize> = (0..answers.len())
         .filter(|&i| walk(tree, guesses, &s, i) == 1)
         .collect();
-    assert_eq!(cheap.len(), 1, "expected exactly one 1-guess secret");
+    let root = guesses[tree.guess_at(0) as usize];
+    let root_is_answer = answers.contains(&root);
+    assert_eq!(
+        cheap.len(),
+        usize::from(root_is_answer),
+        "only a first guess that is itself an answer can be solved in one"
+    );
 }
 
 #[test]

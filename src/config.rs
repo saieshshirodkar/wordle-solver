@@ -1,7 +1,26 @@
 use std::env;
 
-pub const DEFAULT_ROOT: &str = "trace";
+pub const DEFAULT_ROOT: &str = "salet";
 pub const DEFAULT_ROUNDS: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stat {
+    Mean,
+    Median,
+    Min,
+}
+
+impl Stat {
+    #[must_use]
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "mean" => Some(Self::Mean),
+            "median" => Some(Self::Median),
+            "min" => Some(Self::Min),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -10,6 +29,7 @@ pub struct Config {
     pub lambda: f64,
     pub green: bool,
     pub threads: usize,
+    pub stat: Stat,
 }
 
 impl Default for Config {
@@ -20,6 +40,7 @@ impl Default for Config {
             lambda: 0.0,
             green: false,
             threads: 0,
+            stat: Stat::Min,
         }
     }
 }
@@ -44,6 +65,11 @@ impl Config {
         if let Ok(v) = env::var("WORDLE_THREADS") {
             if let Ok(n) = v.parse::<usize>() {
                 c.threads = n.max(1);
+            }
+        }
+        if let Ok(v) = env::var("WORDLE_STAT") {
+            if let Some(s) = Stat::parse(&v) {
+                c.stat = s;
             }
         }
         c

@@ -208,6 +208,7 @@ impl Builder {
                 self.data.answers.len(),
                 self.config.lambda,
                 self.config.green,
+                self.config.stat,
             ));
             self.rebuild()?;
             let avg = self.expected_guesses();

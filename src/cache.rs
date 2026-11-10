@@ -26,6 +26,7 @@ pub fn hash_inputs(probes: &[Word], answers: &[Word], config: &Config) -> u64 {
     mix(&mut h, u64::try_from(config.rounds).unwrap_or(u64::MAX));
     mix(&mut h, config.lambda.to_bits());
     mix(&mut h, u64::from(config.green));
+    mix(&mut h, u64::from(config.stat as u32));
     match &config.root {
         Some(w) => {
             mix(&mut h, 1);

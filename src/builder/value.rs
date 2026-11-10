@@ -1,3 +1,4 @@
+use crate::config::Stat;
 use crate::scoring::ScoreTable;
 use crate::tree::Tree;
 
@@ -14,17 +15,33 @@ impl Builder {
         max_n: usize,
         lambda: f64,
         green: bool,
+        stat: Stat,
     ) -> ScoreTable {
         let cost = tree.costs();
 
-        let mut sum = vec![0.0f64; max_n + 1];
-        let mut hits = vec![0u32; max_n + 1];
+        let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); max_n + 1];
         for (node, &c) in cost.iter().enumerate() {
             let width = tree.weight[node] as usize;
             if (1..=max_n).contains(&width) {
-                sum[width] += c;
-                hits[width] += 1;
+                buckets[width].push(c);
             }
+        }
+
+        let mut sum = vec![0.0f64; max_n + 1];
+        let mut hits = vec![0u32; max_n + 1];
+        for width in 1..=max_n {
+            let b = &mut buckets[width];
+            if b.is_empty() {
+                continue;
+            }
+            b.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+            hits[width] = b.len() as u32;
+            let pick = match stat {
+                Stat::Mean => b.iter().sum::<f64>() / b.len() as f64,
+                Stat::Median => b[b.len() / 2],
+                Stat::Min => b[0],
+            };
+            sum[width] = pick * f64::from(hits[width]);
         }
 
         let mut npts = 0.0f64;

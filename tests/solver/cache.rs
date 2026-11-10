@@ -112,6 +112,15 @@ fn hash_responds_to_an_auto_root() {
 }
 
 #[test]
+fn hash_responds_to_the_value_function_statistic() {
+    let mut a = cfg();
+    a.stat = wordle_solver::config::Stat::Mean;
+    let mut b = cfg();
+    b.stat = wordle_solver::config::Stat::Min;
+    assert_ne!(hash_inputs(&[], &[], &a), hash_inputs(&[], &[], &b));
+}
+
+#[test]
 fn meta_records_its_inputs() {
     let m = Meta::new(10657, 2315, 6, 7949);
     assert_eq!(usize::try_from(m.num_probes).unwrap_or(0), 10657);

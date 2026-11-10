@@ -1,4 +1,4 @@
-use wordle_solver::config::{Config, DEFAULT_ROOT, DEFAULT_ROUNDS, parse_root};
+use wordle_solver::config::{Config, DEFAULT_ROOT, DEFAULT_ROUNDS, Stat, parse_root};
 
 #[test]
 fn the_default_config_pins_the_root_and_six_rounds() {
@@ -44,4 +44,17 @@ fn the_config_is_read_from_the_environment() {
     let c = Config::from_env();
     assert!(c.rounds > 0);
     assert_eq!(c.root.as_deref(), Some(DEFAULT_ROOT));
+}
+
+#[test]
+fn the_statistic_defaults_to_the_cheapest_cost() {
+    assert_eq!(Config::default().stat, Stat::Min);
+}
+
+#[test]
+fn the_statistic_is_parsed_by_name() {
+    assert_eq!(Stat::parse("mean"), Some(Stat::Mean));
+    assert_eq!(Stat::parse("Median"), Some(Stat::Median));
+    assert_eq!(Stat::parse(" min "), Some(Stat::Min));
+    assert_eq!(Stat::parse("nonsense"), None);
 }

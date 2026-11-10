@@ -30,15 +30,15 @@ Shows the stats for all 2315 possible answers:
 ```
 answers:   2315
 probes:    10657
-first:     trace
+first:     salet
 
-distribution: 1:1 2:77 3:1252 4:895 5:88 6:2
+distribution: 2:81 3:1226 4:950 5:55 6:3
 
 results
-  average:  3.4311
-  stddev:   0.6289
+  average:  3.4268
+  stddev:   0.6082
   worst:    6
-  sum:      7943  solve all: 0.624 ms
+  sum:      7933  solve all: 0.834 ms
 ```
 
 ### Interactive mode
@@ -78,8 +78,14 @@ Unknown flags are rejected instead of being swallowed.
 ### Environment
 
 `WORDLE_ROOT`, `WORDLE_ROUNDS`, `WORDLE_LAMBDA`, `WORDLE_GREEN`,
-`WORDLE_THREADS`, `WORDLE_VERBOSE`. Command line flags win over the
-environment.
+`WORDLE_STAT`, `WORDLE_THREADS`, `WORDLE_VERBOSE`. Command line flags win
+over the environment.
+
+`WORDLE_STAT` picks the statistic used to fit the value function from the
+previous tree: `mean`, `median` or `min` (the default). The tree keeps the
+cheapest observed cost-to-go for each remaining-answer count, which measures
+best; the mean over every node of that width is biased by the subsets the
+tree happens to keep and measures 3.4302 with the same opener.
 
 ## How it works
 
@@ -87,20 +93,25 @@ A greedy pass builds the tree by Shannon entropy: at each node, try every
 candidate word and keep the one whose feedback splits the remaining answers
 most evenly.
 
-That alone averages 3.4346. The solver then runs policy iteration: measure the
+That alone averages 3.4328. The solver then runs policy iteration: measure the
 exact cost-to-go at every node, fit a value function from those measurements,
-rebuild against it, repeat. Round 2 reaches 3.4311, round 3 regresses and the
-climb stops, keeping the best tree it saw.
+rebuild against it, repeat. Round 2 reaches 3.4268 and the climb stops there.
 
-The first guess is pinned to `trace` rather than picked by entropy. The
-entropy-optimal opener is not the guess-optimal one: pinning `trace` measures
-3.4311 against 3.4337 for the entropy pick, because the value function
-refinement converges better from a fixed opener. `--root auto` restores the
-entropy pick, `--root WORD` pins any other word.
+The first guess is pinned to `salet` rather than picked by entropy. The
+entropy-optimal opener is not the guess-optimal one: `soare` splits the answer
+list best in bits (5.886 against 5.835 for `salet`) yet the tree below it
+ends up worse, because the greedy pass fragments the larger buckets.
+`salet` measures 3.4268 against 3.4346 for the entropy pick `--root auto`
+selects, and `--root WORD` pins any other word.
 
 Probes are only considered while at least four answers remain. Below that the
 node scores its own remaining answers directly, which is both exact and much
 cheaper.
+
+The known optimum for the 2315-word answer list is around 3.42, so this is
+close but not there yet. The remaining gap needs a lookahead that scores each
+candidate by the exact cost-to-go of the subsets it produces, not by a
+value function keyed on the subset size.
 
 ## Stats
 
@@ -110,12 +121,12 @@ costs.
 
 | Metric | With probes | Answers only |
 |---|---|---|
-| Tree build | ~0.3 s wall, ~4 s CPU | ~0.1 s wall, ~1 s CPU |
-| Tree nodes | 2441 | 2437 |
-| Average guesses | 3.4311 | 3.4549 |
+| Tree build | ~0.3 s wall, ~4 s CPU | ~0.25 s wall, ~1 s CPU |
+| Tree nodes | 2441 | 2447 |
+| Average guesses | 3.4268 | 3.4492 |
 | Worst case | 6 | 6 |
 | Peak memory | 34 MB | 9.8 MB |
-| Solve all 2315 games | 0.6 ms | 0.6 ms |
+| Solve all 2315 games | 0.8 ms | 0.8 ms |
 | Cache load | ~1 ms | ~1 ms |
 
 The tree is cached to `wordle-tree.bin` (34 KB) on first run. The cache key
