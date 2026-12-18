@@ -117,8 +117,13 @@ impl Builder {
             self.config.lambda,
             self.config.green,
         ));
-        self.forced_root = match self.config.root.as_deref() {
-            None => None,
+        self.forced_root = self.resolve_forced_root()?;
+        self.rebuild()
+    }
+
+    fn resolve_forced_root(&self) -> Result<Option<u16>> {
+        match self.config.root.as_deref() {
+            None => Ok(None),
             Some(word) => {
                 let bad = || Error::BadRoot(word.to_owned());
                 let canon = word.trim().to_ascii_lowercase();
@@ -129,10 +134,9 @@ impl Builder {
                     .iter()
                     .position(|&g| g == enc)
                     .ok_or_else(bad)?;
-                Some(u16::try_from(idx).map_err(|_| bad())?)
+                Ok(Some(u16::try_from(idx).map_err(|_| bad())?))
             }
-        };
-        self.rebuild()
+        }
     }
 
     fn rebuild(&mut self) -> Result<()> {
@@ -211,6 +215,7 @@ impl Builder {
     }
 
     pub fn optimize(&mut self, rounds: usize) -> Result<Vec<f64>> {
+        self.forced_root = self.resolve_forced_root()?;
         let mut history = vec![self.expected_guesses()];
         let mut best_tree = self.tree.clone();
         let mut best_avg = history[0];
@@ -248,14 +253,22 @@ impl Builder {
 
         if len == 1 {
             let ans = self.levels[level][start];
-            self.tree.guess[node as usize] = self.data.num_probes as u16 + ans;
+            let answer_guess = self.data.num_probes as u16 + ans;
+            if node == 0 {
+                if let Some(root) = self.forced_root {
+                    if root != answer_guess {
+                        return self.split_forced_single(node, root, answer_guess, ans);
+                    }
+                }
+            }
+            self.tree.guess[node as usize] = answer_guess;
             self.tree.offset[node as usize] = self.tree.pattern.len() as u32;
             self.tree.count[node as usize] = 0;
             self.tree.weight[node as usize] = 1;
             return Ok(());
         }
 
-        if len == 2 {
+        if len == 2 && !(node == 0 && self.forced_root.is_some()) {
             return self.split_last_two(node, level, start);
         }
 
@@ -292,6 +305,33 @@ impl Builder {
         self.tree.count[node as usize] = nlive as u8;
         self.tree.weight[node as usize] = u32::try_from(len).unwrap_or(u32::MAX);
 
+        Ok(())
+    }
+
+    fn split_forced_single(
+        &mut self,
+        node: u16,
+        guess: u16,
+        answer_guess: u16,
+        ans: u16,
+    ) -> Result<()> {
+        let base = self.tree.pattern.len() as u32;
+        self.tree.pattern.push(0);
+        self.tree.child.push(0);
+
+        let child = self.tree.push_node(base, 0, answer_guess, 1)?;
+        self.tree.offset[child as usize] = base;
+
+        let gw = self.data.guesses[usize::from(guess)];
+        let ai = usize::from(ans);
+        self.tree.pattern[base as usize] =
+            pattern(gw, self.data.answers[ai], &self.data.counts[ai]);
+        self.tree.child[base as usize] = child;
+
+        self.tree.guess[node as usize] = guess;
+        self.tree.offset[node as usize] = base;
+        self.tree.count[node as usize] = 1;
+        self.tree.weight[node as usize] = 1;
         Ok(())
     }
 

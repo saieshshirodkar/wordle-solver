@@ -484,6 +484,60 @@ fn an_unknown_config_root_is_rejected() {
 }
 
 #[test]
+fn a_forced_root_applies_to_a_single_answer_pool() {
+    let config = Config {
+        root: Some("crane".into()),
+        ..Config::default()
+    };
+    let mut b = Builder::with_config(vec![enc("soare")], vec![enc("crane")], config)
+        .unwrap_or_else(|e| panic!("{e}"));
+    b.build().unwrap_or_else(|e| panic!("{e}"));
+    let tree = b.tree();
+    assert!(tree.validate());
+    let first = wordle_solver::encode::decode(b.guesses()[tree.guess_at(0) as usize]);
+    assert_eq!(first, "crane");
+    let words = [enc("soare")];
+    let counts = secrets(&words);
+    let s = Secrets::new(&words, &counts);
+    assert_eq!(walk(tree, b.guesses(), &s, 0), 2);
+}
+
+#[test]
+fn a_forced_root_applies_to_a_two_answer_pool() {
+    let config = Config {
+        root: Some("raise".into()),
+        ..Config::default()
+    };
+    let mut b = Builder::with_config(vec![enc("soare"), enc("crane")], vec![enc("raise")], config)
+        .unwrap_or_else(|e| panic!("{e}"));
+    b.build().unwrap_or_else(|e| panic!("{e}"));
+    let tree = b.tree();
+    assert!(tree.validate());
+    let first = wordle_solver::encode::decode(b.guesses()[tree.guess_at(0) as usize]);
+    assert_eq!(first, "raise");
+    let words = [enc("soare"), enc("crane")];
+    let counts = secrets(&words);
+    let s = Secrets::new(&words, &counts);
+    assert_eq!(walk(tree, b.guesses(), &s, 0), 2);
+    assert_eq!(walk(tree, b.guesses(), &s, 1), 2);
+}
+
+#[test]
+fn optimize_without_build_rejects_an_unknown_root() {
+    let config = Config {
+        root: Some("zzzzz".into()),
+        ..Config::default()
+    };
+    let mut b =
+        Builder::with_config(vec![enc("soare")], vec![], config).unwrap_or_else(|e| panic!("{e}"));
+    let err = b.optimize(1).expect_err("optimize must validate the root");
+    assert!(
+        matches!(err, Error::BadRoot(ref w) if w == "zzzzz"),
+        "got {err:?}"
+    );
+}
+
+#[test]
 fn an_auto_root_lets_the_entropy_pick_win() {
     let config = Config {
         root: None,
