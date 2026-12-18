@@ -376,6 +376,50 @@ fn a_structurally_invalid_body_is_rejected() {
 }
 
 #[test]
+fn trailing_bytes_are_rejected() {
+    let (tree, guesses, answers) = optimized2();
+    let probes = &guesses[..guesses.len() - answers.len()];
+    let hash = hash_inputs(probes, answers, &cfg());
+    let mut meta = Meta::new(probes.len(), answers.len(), 6, 8020);
+    meta.input_hash = hash;
+    let p = temp("wordle-rs-cache-trailing.bin");
+
+    save(&p, tree, &meta).unwrap_or_default();
+    let mut bytes = std::fs::read(&p).unwrap_or_default();
+    bytes.push(0);
+    std::fs::write(&p, &bytes).unwrap_or_default();
+
+    assert!(
+        load(&p, hash, probes.len(), answers.len())
+            .unwrap_or_default()
+            .is_none()
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn an_out_of_range_guess_index_is_rejected() {
+    let (tree, guesses, answers) = optimized2();
+    let probes = &guesses[..guesses.len() - answers.len()];
+    let hash = hash_inputs(probes, answers, &cfg());
+    let mut meta = Meta::new(probes.len(), answers.len(), 6, 8020);
+    meta.input_hash = hash;
+    let p = temp("wordle-rs-cache-guess.bin");
+
+    save(&p, tree, &meta).unwrap_or_default();
+    let mut bytes = std::fs::read(&p).unwrap_or_default();
+    bytes[56..58].copy_from_slice(&u16::MAX.to_le_bytes());
+    std::fs::write(&p, &bytes).unwrap_or_default();
+
+    assert!(
+        load(&p, hash, probes.len(), answers.len())
+            .unwrap_or_default()
+            .is_none()
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
 fn save_and_load_handle_an_empty_tree() {
     let hash = 42u64;
     let meta = Meta::new(0, 1, 0, 0);

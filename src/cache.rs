@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::tree::Tree;
@@ -11,6 +13,8 @@ const MAX_NODES: u32 = 65_535;
 const MAX_EDGES: u32 = MAX_NODES * 64;
 
 pub const BUILD_ID: u32 = 1;
+
+static SAVE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn mix(h: &mut u64, v: u64) {
     for b in v.to_le_bytes() {
@@ -114,7 +118,17 @@ pub fn save(path: &str, tree: &Tree, meta: &Meta) -> Result<()> {
         buf.extend_from_slice(&c.to_le_bytes());
     }
 
-    std::fs::write(path, buf)?;
+    // Same-directory temp plus rename: a crashed or concurrent save cannot leave a torn cache.
+    let tmp = format!(
+        "{path}.tmp.{}.{}",
+        std::process::id(),
+        SAVE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    std::fs::write(&tmp, &buf)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Io(e));
+    }
     Ok(())
 }
 
@@ -146,7 +160,7 @@ pub fn load(path: &str, hash: u64, probes: usize, answers: usize) -> Result<Opti
 
     let (n, e) = (nodes as usize, edges as usize);
     let need = HEADER_LEN + n * NODE_STRIDE + e * 3;
-    if buf.len() < need {
+    if buf.len() != need {
         return Ok(None);
     }
 
@@ -178,6 +192,12 @@ pub fn load(path: &str, hash: u64, probes: usize, answers: usize) -> Result<Opti
         child,
         weight,
     };
+    let Some(num_guesses) = probes.checked_add(answers) else {
+        return Ok(None);
+    };
+    if tree.guess.iter().any(|&g| usize::from(g) >= num_guesses) {
+        return Ok(None);
+    }
     if !tree.validate() {
         return Ok(None);
     }
