@@ -9,6 +9,7 @@ pub enum Error {
     Empty { path: String },
     TooManyAnswers(usize),
     TooManyGuesses(usize),
+    TooManyNodes(usize),
     NoCandidate { node: u16 },
     DepthExceeded { node: u16, depth: u32 },
     BadSecret(i32),
@@ -29,6 +30,7 @@ impl Display for Error {
             Self::Empty { path } => write!(f, "{path}: no words"),
             Self::TooManyAnswers(n) => write!(f, "too many answers ({n})"),
             Self::TooManyGuesses(n) => write!(f, "guess list too long for u16 indices ({n})"),
+            Self::TooManyNodes(n) => write!(f, "too many tree nodes ({n})"),
             Self::NoCandidate { node } => write!(f, "no candidate guess at node {node}"),
             Self::DepthExceeded { node, depth } => {
                 write!(f, "worst case exceeds {depth} guesses at node {node}")

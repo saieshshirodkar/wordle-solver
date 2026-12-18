@@ -1,3 +1,4 @@
+use crate::error::{Error, Result};
 use crate::types::{NUM_PATTERNS, Pattern};
 
 #[derive(Default, Clone)]
@@ -22,13 +23,16 @@ impl std::fmt::Debug for Tree {
 }
 
 impl Tree {
-    pub fn push_node(&mut self, offset: u32, count: u8, guess: u16, weight: u32) -> u16 {
-        let id = self.guess.len() as u16;
+    pub fn push_node(&mut self, offset: u32, count: u8, guess: u16, weight: u32) -> Result<u16> {
+        if self.guess.len() >= NONE as usize {
+            return Err(Error::TooManyNodes(self.guess.len() + 1));
+        }
+        let id = u16::try_from(self.guess.len()).expect("guarded by the NONE check above");
         self.guess.push(guess);
         self.offset.push(offset);
         self.count.push(count);
         self.weight.push(weight);
-        id
+        Ok(id)
     }
 
     #[must_use]

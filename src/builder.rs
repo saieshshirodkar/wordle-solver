@@ -133,7 +133,7 @@ impl Builder {
         self.tree.pattern.reserve(1 << 14);
         self.tree.child.reserve(1 << 14);
 
-        self.tree.push_node(0, 0, 0, 0);
+        self.tree.push_node(0, 0, 0, 0)?;
 
         let n = self.data.answers.len();
         self.levels[0].clear();
@@ -244,8 +244,7 @@ impl Builder {
         }
 
         if len == 2 {
-            self.split_last_two(node, level, start);
-            return Ok(());
+            return self.split_last_two(node, level, start);
         }
 
         let guess = if let (true, Some(root)) = (node == 0, self.forced_root) {
@@ -269,7 +268,7 @@ impl Builder {
 
         let next = level + 1;
         for (k, &(_, c, off)) in live.iter().take(nlive).enumerate() {
-            let child = self.tree.push_node(base as u32, 0, 0, c);
+            let child = self.tree.push_node(base as u32, 0, 0, c)?;
             self.offsets[next] = off as usize;
             self.lengths[next] = c as usize;
             self.build_node(child, depth + 1)?;
@@ -284,7 +283,7 @@ impl Builder {
         Ok(())
     }
 
-    fn split_last_two(&mut self, node: u16, level: usize, start: usize) {
+    fn split_last_two(&mut self, node: u16, level: usize, start: usize) -> Result<()> {
         let first = self.levels[level][start];
         let second = self.levels[level][start + 1];
         let guess = self.data.num_probes as u16 + first;
@@ -293,7 +292,7 @@ impl Builder {
         self.tree.pattern.resize(base + 1, 0);
         self.tree.child.resize(base + 1, 0);
 
-        let child = self.tree.push_node(base as u32, 0, 0, 1);
+        let child = self.tree.push_node(base as u32, 0, 0, 1)?;
         self.tree.guess[child as usize] = self.data.num_probes as u16 + second;
         self.tree.offset[child as usize] = base as u32;
         self.tree.count[child as usize] = 0;
@@ -307,6 +306,7 @@ impl Builder {
         self.tree.offset[node as usize] = base as u32;
         self.tree.count[node as usize] = 1;
         self.tree.weight[node as usize] = 2;
+        Ok(())
     }
 }
 

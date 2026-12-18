@@ -1,3 +1,4 @@
+use wordle_solver::error::Error;
 use wordle_solver::tree::{NONE, Tree};
 use wordle_solver::types::NUM_PATTERNS;
 
@@ -5,14 +6,14 @@ use super::{greedy, optimized4};
 
 fn leaf() -> Tree {
     let mut t = Tree::default();
-    t.push_node(0, 0, 0, 1);
+    t.push_node(0, 0, 0, 1).expect("leaf node fits");
     t
 }
 
 fn two_node() -> Tree {
     let mut t = Tree::default();
-    let root = t.push_node(0, 1, 0, 2);
-    let child = t.push_node(1, 0, 1, 1);
+    let root = t.push_node(0, 1, 0, 2).expect("root fits");
+    let child = t.push_node(1, 0, 1, 1).expect("child fits");
     assert_eq!(root, 0);
     t.pattern.push(7);
     t.child.push(child);
@@ -30,10 +31,31 @@ fn empty_tree_reports_nothing() {
 #[test]
 fn push_node_assigns_sequential_ids() {
     let mut t = Tree::default();
-    assert_eq!(t.push_node(0, 0, 5, 1), 0);
-    assert_eq!(t.push_node(1, 0, 6, 1), 1);
-    assert_eq!(t.push_node(2, 0, 7, 1), 2);
+    assert_eq!(t.push_node(0, 0, 5, 1).expect("fits"), 0);
+    assert_eq!(t.push_node(1, 0, 6, 1).expect("fits"), 1);
+    assert_eq!(t.push_node(2, 0, 7, 1).expect("fits"), 2);
     assert_eq!(t.node_count(), 3);
+}
+
+#[test]
+fn push_node_rejects_the_none_sentinel_id() {
+    let mut t = Tree::default();
+    for _ in 0..NONE {
+        t.push_node(0, 0, 0, 1).expect("ids below NONE fit");
+    }
+    assert_eq!(t.node_count(), NONE as usize);
+    let err = t
+        .push_node(0, 0, 0, 1)
+        .expect_err("the next id would collide with NONE");
+    assert!(
+        matches!(err, Error::TooManyNodes(n) if n == NONE as usize + 1),
+        "got {err:?}"
+    );
+    assert_eq!(
+        t.node_count(),
+        NONE as usize,
+        "a rejected push must not mutate"
+    );
 }
 
 #[test]
