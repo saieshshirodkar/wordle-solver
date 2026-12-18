@@ -1,3 +1,5 @@
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -10,6 +12,7 @@ struct Job {
     tasks: Vec<Task>,
     next: AtomicUsize,
     results: Mutex<Vec<Candidate>>,
+    failure: Mutex<Option<Box<dyn Any + Send>>>,
 }
 
 impl Job {
@@ -19,7 +22,20 @@ impl Job {
             if i >= self.tasks.len() {
                 break;
             }
-            let cand = (self.tasks[i])();
+            let outcome = catch_unwind(AssertUnwindSafe(|| (self.tasks[i])()));
+            let cand = match outcome {
+                Ok(c) => c,
+                Err(payload) => {
+                    let mut slot = self
+                        .failure
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(payload);
+                    }
+                    break;
+                }
+            };
             if cand.index != NO_INDEX {
                 if let Ok(mut r) = self.results.lock() {
                     r.push(cand);
@@ -100,6 +116,7 @@ impl Pool {
             tasks,
             next: AtomicUsize::new(0),
             results: Mutex::new(Vec::new()),
+            failure: Mutex::new(None),
         });
         {
             let mut st = self.lock();
@@ -110,7 +127,7 @@ impl Pool {
             self.shared.cv.notify_all();
         }
 
-        job.run();
+        let own = catch_unwind(AssertUnwindSafe(|| job.run()));
 
         {
             let mut st = self.lock();
@@ -122,6 +139,18 @@ impl Pool {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
             st.job = None;
+        }
+
+        if let Err(payload) = own {
+            resume_unwind(payload);
+        }
+        let failure = job
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(payload) = failure {
+            resume_unwind(payload);
         }
 
         job.results
@@ -199,4 +228,46 @@ fn worker(shared: &Arc<Shared>) {
 pub(super) fn pool() -> &'static Pool {
     static POOL: OnceLock<Pool> = OnceLock::new();
     POOL.get_or_init(|| Pool::new(super::candidate::threads_available()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cand(index: u16) -> Candidate {
+        Candidate {
+            selection: 0.0,
+            max_bucket: 0,
+            nonzero: 0,
+            index,
+            is_answer: false,
+        }
+    }
+
+    fn task(index: u16) -> Task {
+        Box::new(move || cand(index))
+    }
+
+    #[test]
+    fn panic_in_a_task_propagates_instead_of_deadlocking() {
+        let pool = Pool::new(2);
+        let boom: Task = Box::new(|| panic!("task boom"));
+        let tasks = vec![task(1), boom, task(3)];
+        let outcome = catch_unwind(AssertUnwindSafe(|| pool.run(tasks)));
+        assert!(outcome.is_err(), "the task panic must reach the caller");
+    }
+
+    #[test]
+    fn pool_stays_usable_after_a_task_panic() {
+        let pool = Pool::new(2);
+        let boom: Task = Box::new(|| panic!("task boom"));
+        let _ = catch_unwind(AssertUnwindSafe(|| pool.run(vec![task(1), boom])));
+        let mut indices: Vec<u16> = pool
+            .run(vec![task(7), task(8)])
+            .iter()
+            .map(|c| c.index)
+            .collect();
+        indices.sort_unstable();
+        assert_eq!(indices, vec![7, 8]);
+    }
 }
