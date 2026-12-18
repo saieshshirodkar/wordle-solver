@@ -246,6 +246,45 @@ fn validate_rejects_unreachable_nodes() {
 }
 
 #[test]
+fn validate_rejects_a_shared_child() {
+    let mut t = Tree::default();
+    t.push_node(0, 2, 0, 2).expect("root fits");
+    t.push_node(2, 0, 1, 1).expect("child fits");
+    t.pattern.extend([7, 8]);
+    t.child.extend([1, 1]);
+    assert!(!t.validate());
+}
+
+#[test]
+fn validate_rejects_understated_child_weight() {
+    let mut t = two_node();
+    t.weight[0] = 99;
+    assert!(!t.validate());
+}
+
+#[test]
+fn validate_rejects_a_maximal_offset_without_panicking() {
+    let mut t = two_node();
+    t.offset[0] = u32::MAX;
+    assert!(!t.validate());
+}
+
+#[test]
+fn validate_accepts_a_maximal_chain() {
+    let mut t = Tree::default();
+    for i in 0..NONE as usize {
+        let cnt = u8::from(i + 1 < NONE as usize);
+        t.push_node(i as u32, cnt, 0, 1).expect("chain node fits");
+    }
+    for i in 0..NONE as usize - 1 {
+        t.pattern.push(7);
+        t.child.push((i + 1) as u16);
+    }
+    assert_eq!(t.node_count(), NONE as usize);
+    assert!(t.validate());
+}
+
+#[test]
 fn debug_is_informative() {
     let d = format!("{:?}", two_node());
     assert!(d.contains("nodes"));

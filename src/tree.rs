@@ -114,10 +114,14 @@ impl Tree {
             return false;
         }
         let e = self.pattern.len();
+        let mut parents = vec![0usize; nodes];
         for n in 0..nodes {
             let off = self.offset[n] as usize;
             let cnt = self.count[n] as usize;
-            if off + cnt > e {
+            let Some(end) = off.checked_add(cnt) else {
+                return false;
+            };
+            if end > e {
                 return false;
             }
             if cnt == 0 {
@@ -131,7 +135,7 @@ impl Tree {
             }
             let mut seen = [false; NUM_PATTERNS];
             let mut child_weight: u64 = 0;
-            for i in off..off + cnt {
+            for i in off..end {
                 let p = self.pattern[i] as usize;
                 if p >= NUM_PATTERNS || seen[p] {
                     return false;
@@ -141,11 +145,19 @@ impl Tree {
                 if child >= nodes || child <= n {
                     return false;
                 }
+                parents[child] += 1;
                 child_weight += u64::from(self.weight[child]);
             }
-            if child_weight == 0 || child_weight > u64::from(self.weight[n]) {
+            // A guess that is itself a remaining answer accounts for one
+            // answer in the excluded ALL_GREEN bucket; every other answer
+            // lands in exactly one child bucket.
+            let weight = u64::from(self.weight[n]);
+            if child_weight != weight && child_weight + 1 != weight {
                 return false;
             }
+        }
+        if parents[0] != 0 || parents[1..].iter().any(|&d| d != 1) {
+            return false;
         }
         let mut visited = vec![false; nodes];
         let mut stack = vec![0u16];
@@ -155,7 +167,10 @@ impl Tree {
             reached += 1;
             let off = self.offset[node as usize] as usize;
             let cnt = self.count[node as usize] as usize;
-            for &child in &self.child[off..off + cnt] {
+            let Some(end) = off.checked_add(cnt) else {
+                return false;
+            };
+            for &child in &self.child[off..end] {
                 if !visited[child as usize] {
                     visited[child as usize] = true;
                     stack.push(child);
