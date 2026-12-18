@@ -53,7 +53,14 @@ fn run() -> Result<()> {
     ensure_disjoint(&probes, &answers)?;
 
     let mut config = Config::from_env();
-    config.root = resolve_root(opt.root.as_deref(), &guesses)?;
+    let env_root_set = std::env::var_os("WORDLE_ROOT").is_some();
+    let resolved_root = resolve_root(
+        opt.root.as_deref(),
+        config.root.as_deref(),
+        env_root_set,
+        &guesses,
+    )?;
+    config.root = resolved_root;
     if let Some(r) = opt.rounds {
         config.rounds = r;
     }
@@ -100,19 +107,35 @@ fn run() -> Result<()> {
     interactive(&tree, &guesses, &mut w)
 }
 
-fn resolve_root(requested: Option<&str>, guesses: &[Word]) -> Result<Option<String>> {
-    let Some(word) = requested else {
-        let enc = try_encode(DEFAULT_ROOT);
-        return Ok(enc
-            .filter(|e| guesses.contains(e))
-            .map(|_| DEFAULT_ROOT.to_owned()));
-    };
-    if word.eq_ignore_ascii_case("auto") {
-        return Ok(None);
+fn resolve_root(
+    requested: Option<&str>,
+    configured: Option<&str>,
+    env_root_set: bool,
+    guesses: &[Word],
+) -> Result<Option<String>> {
+    if let Some(word) = requested {
+        if word.trim().eq_ignore_ascii_case("auto") {
+            return Ok(None);
+        }
+        return resolve_canonical(word, guesses);
     }
-    let enc = try_encode(word).ok_or_else(|| Error::BadRoot(word.to_owned()))?;
+    if env_root_set {
+        return match configured {
+            None => Ok(None),
+            Some(word) => resolve_canonical(word, guesses),
+        };
+    }
+    let enc = try_encode(DEFAULT_ROOT);
+    Ok(enc
+        .filter(|e| guesses.contains(e))
+        .map(|_| DEFAULT_ROOT.to_owned()))
+}
+
+fn resolve_canonical(word: &str, guesses: &[Word]) -> Result<Option<String>> {
+    let canon = word.trim().to_ascii_lowercase();
+    let enc = try_encode(&canon).ok_or_else(|| Error::BadRoot(word.to_owned()))?;
     if guesses.contains(&enc) {
-        Ok(Some(word.to_owned()))
+        Ok(Some(canon))
     } else {
         Err(Error::BadRoot(word.to_owned()))
     }

@@ -49,6 +49,9 @@ impl Config {
     #[must_use]
     pub fn from_env() -> Self {
         let mut c = Self::default();
+        if let Ok(v) = env::var("WORDLE_ROOT") {
+            c.root = parse_root(&v);
+        }
         if let Ok(v) = env::var("WORDLE_ROUNDS") {
             if let Ok(n) = v.parse::<usize>() {
                 c.rounds = n;
@@ -91,6 +94,6 @@ pub fn parse_root(v: &str) -> Option<String> {
     if v.is_empty() || v.eq_ignore_ascii_case("auto") {
         None
     } else {
-        Some(v.to_owned())
+        Some(v.to_ascii_lowercase())
     }
 }

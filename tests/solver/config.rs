@@ -37,6 +37,7 @@ fn auto_means_no_fixed_root() {
 fn a_named_root_is_kept() {
     assert_eq!(parse_root("trace").as_deref(), Some("trace"));
     assert_eq!(parse_root(" raise ").as_deref(), Some("raise"));
+    assert_eq!(parse_root("SALET").as_deref(), Some("salet"));
 }
 
 #[test]
