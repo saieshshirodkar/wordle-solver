@@ -6,6 +6,7 @@ use crate::pattern::{Counts, letter_counts, pattern};
 use crate::scoring::ScoreTable;
 use crate::tree::Tree;
 use crate::types::{ALL_GREEN, MAX_ANSWERS, NUM_PATTERNS, Word};
+use crate::wordlist::{ensure_disjoint, ensure_unique};
 
 mod candidate;
 mod partition;
@@ -63,6 +64,9 @@ impl Builder {
         if num_probes + num_answers > u16::MAX as usize {
             return Err(Error::TooManyGuesses(num_probes + num_answers));
         }
+        ensure_unique(&probes, "probes")?;
+        ensure_unique(&answers, "answers")?;
+        ensure_disjoint(&probes, &answers)?;
 
         let mut guesses = probes;
         guesses.extend_from_slice(&answers);

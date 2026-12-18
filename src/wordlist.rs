@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::encode::{decode, try_encode};
 use crate::error::{Error, Result};
 use crate::types::{WORD_LEN, Word};
@@ -12,6 +14,32 @@ fn rank(w: Word) -> u32 {
         m *= 26;
     }
     n
+}
+
+pub fn ensure_unique(words: &[Word], path: &str) -> Result<()> {
+    let mut seen = HashSet::with_capacity(words.len());
+    for &w in words {
+        if !seen.insert(w) {
+            return Err(Error::Duplicate {
+                path: path.to_owned(),
+                word: decode(w),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn ensure_disjoint(probes: &[Word], answers: &[Word]) -> Result<()> {
+    let probe_set: HashSet<Word> = probes.iter().copied().collect();
+    for &w in answers {
+        if probe_set.contains(&w) {
+            return Err(Error::Duplicate {
+                path: "probes/answers".to_owned(),
+                word: decode(w),
+            });
+        }
+    }
+    Ok(())
 }
 
 pub fn load_words(path: &str) -> Result<Vec<Word>> {

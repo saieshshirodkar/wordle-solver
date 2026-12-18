@@ -3,6 +3,7 @@ use wordle_solver::builder::{
 };
 use wordle_solver::config::Config;
 use wordle_solver::encode::try_encode;
+use wordle_solver::error::Error;
 use wordle_solver::pattern::letter_counts;
 use wordle_solver::solver::{Secrets, secrets, walk};
 use wordle_solver::types::{ALL_GREEN, MAX_ANSWERS, MAX_GUESSES, Word};
@@ -38,9 +39,51 @@ fn oversized_guess_pool_is_rejected() {
 
 #[test]
 fn exactly_at_the_answer_cap_is_accepted() {
-    let answers = vec![0u64; MAX_ANSWERS];
+    let answers: Vec<Word> = (0..MAX_ANSWERS as u64)
+        .map(|mut n| {
+            let mut w = 0u64;
+            for i in 0..5 {
+                w |= (n % 26) << (i * 8);
+                n /= 26;
+            }
+            w
+        })
+        .collect();
     let r = Builder::new(answers, vec![]);
     assert!(r.is_ok());
+}
+
+#[test]
+fn duplicate_answers_are_rejected() {
+    let err = Builder::new(vec![enc("soare"), enc("soare")], vec![])
+        .err()
+        .expect("duplicate answers must fail");
+    assert!(
+        matches!(err, Error::Duplicate { ref path, ref word } if path == "answers" && word == "soare"),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn duplicate_probes_are_rejected() {
+    let err = Builder::new(vec![enc("soare")], vec![enc("crane"), enc("crane")])
+        .err()
+        .expect("duplicate probes must fail");
+    assert!(
+        matches!(err, Error::Duplicate { ref path, ref word } if path == "probes" && word == "crane"),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn overlapping_probes_and_answers_are_rejected() {
+    let err = Builder::new(vec![enc("soare")], vec![enc("soare")])
+        .err()
+        .expect("overlap must fail");
+    assert!(
+        matches!(err, Error::Duplicate { ref path, ref word } if path == "probes/answers" && word == "soare"),
+        "got {err:?}"
+    );
 }
 
 #[test]

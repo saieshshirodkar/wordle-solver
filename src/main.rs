@@ -11,7 +11,7 @@ use wordle_solver::fmt::{push_fixed, scaled};
 use wordle_solver::solver::{self, Secrets};
 use wordle_solver::tree::Tree;
 use wordle_solver::types::Word;
-use wordle_solver::wordlist::load_words;
+use wordle_solver::wordlist::{ensure_disjoint, load_words};
 
 fn main() {
     if let Err(e) = run() {
@@ -50,6 +50,7 @@ fn run() -> Result<()> {
     if guesses.len() > u16::MAX as usize {
         return Err(Error::TooManyGuesses(guesses.len()));
     }
+    ensure_disjoint(&probes, &answers)?;
 
     let mut config = Config::from_env();
     config.root = resolve_root(opt.root.as_deref(), &guesses)?;
