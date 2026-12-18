@@ -212,6 +212,40 @@ fn validate_rejects_an_out_of_bounds_pattern() {
 }
 
 #[test]
+fn validate_rejects_an_empty_tree() {
+    assert!(!Tree::default().validate());
+}
+
+#[test]
+fn validate_rejects_duplicate_patterns_on_a_node() {
+    let mut t = Tree::default();
+    t.push_node(0, 2, 0, 3).expect("root fits");
+    t.push_node(2, 0, 1, 1).expect("child fits");
+    t.push_node(2, 0, 2, 1).expect("child fits");
+    t.pattern.extend([7, 7]);
+    t.child.extend([1, 2]);
+    assert!(!t.validate());
+}
+
+#[test]
+fn validate_rejects_children_heavier_than_the_parent() {
+    let mut t = Tree::default();
+    t.push_node(0, 1, 0, 2).expect("root fits");
+    t.push_node(1, 1, 1, 5).expect("child fits");
+    t.push_node(2, 0, 2, 1).expect("leaf fits");
+    t.pattern.extend([7, 8]);
+    t.child.extend([1, 2]);
+    assert!(!t.validate());
+}
+
+#[test]
+fn validate_rejects_unreachable_nodes() {
+    let mut t = two_node();
+    t.push_node(1, 0, 2, 1).expect("orphan fits");
+    assert!(!t.validate());
+}
+
+#[test]
 fn debug_is_informative() {
     let d = format!("{:?}", two_node());
     assert!(d.contains("nodes"));

@@ -104,6 +104,9 @@ impl Tree {
     #[must_use]
     pub fn validate(&self) -> bool {
         let nodes = self.guess.len();
+        if nodes == 0 || nodes > NONE as usize {
+            return false;
+        }
         if nodes != self.offset.len() || nodes != self.count.len() || nodes != self.weight.len() {
             return false;
         }
@@ -117,19 +120,48 @@ impl Tree {
             if off + cnt > e {
                 return false;
             }
-            if cnt == 0 && self.weight[n] != 1 {
+            if cnt == 0 {
+                if self.weight[n] != 1 {
+                    return false;
+                }
+                continue;
+            }
+            if self.weight[n] == 0 {
                 return false;
             }
+            let mut seen = [false; NUM_PATTERNS];
+            let mut child_weight: u64 = 0;
             for i in off..off + cnt {
+                let p = self.pattern[i] as usize;
+                if p >= NUM_PATTERNS || seen[p] {
+                    return false;
+                }
+                seen[p] = true;
                 let child = self.child[i] as usize;
                 if child >= nodes || child <= n {
                     return false;
                 }
-                if self.pattern[i] as usize >= NUM_PATTERNS {
-                    return false;
+                child_weight += u64::from(self.weight[child]);
+            }
+            if child_weight == 0 || child_weight > u64::from(self.weight[n]) {
+                return false;
+            }
+        }
+        let mut visited = vec![false; nodes];
+        let mut stack = vec![0u16];
+        visited[0] = true;
+        let mut reached = 0usize;
+        while let Some(node) = stack.pop() {
+            reached += 1;
+            let off = self.offset[node as usize] as usize;
+            let cnt = self.count[node as usize] as usize;
+            for &child in &self.child[off..off + cnt] {
+                if !visited[child as usize] {
+                    visited[child as usize] = true;
+                    stack.push(child);
                 }
             }
         }
-        true
+        reached == nodes
     }
 }
