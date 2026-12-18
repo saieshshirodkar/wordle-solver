@@ -1,6 +1,7 @@
 # Build
 /target
 wordle-tree.bin
+wordle-tree.bin.tmp.*
 .cache/
 
 # Personal

@@ -122,16 +122,45 @@ pub fn save(path: &str, tree: &Tree, meta: &Meta) -> Result<()> {
         buf.extend_from_slice(&c.to_le_bytes());
     }
 
-    // Same-directory temp plus rename: a crashed or concurrent save cannot leave a torn cache.
-    let tmp = format!(
-        "{path}.tmp.{}.{}",
-        std::process::id(),
-        SAVE_COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
-    std::fs::write(&tmp, &buf)?;
+    write_atomic(path, &buf)
+}
+
+fn write_atomic(path: &str, buf: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+
+    // Same-directory temp plus rename: an interrupted save leaves the previous cache intact.
+    let (tmp, mut file) = loop {
+        let tmp = format!(
+            "{path}.tmp.{}.{}",
+            std::process::id(),
+            SAVE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(Error::Io(e)),
+        }
+    };
+    if let Err(e) = file.write_all(buf).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Io(e));
+    }
+    drop(file);
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(Error::Io(e));
+    }
+    let parent = std::path::Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
     }
     Ok(())
 }

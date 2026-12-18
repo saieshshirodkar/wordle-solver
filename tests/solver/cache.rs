@@ -392,6 +392,11 @@ fn trailing_bytes_are_rejected() {
     let p = temp("wordle-rs-cache-trailing.bin");
 
     save(&p, tree, &meta).unwrap_or_default();
+    assert!(
+        load(&p, hash, probes.len(), answers.len())
+            .unwrap_or_default()
+            .is_some()
+    );
     let mut bytes = std::fs::read(&p).unwrap_or_default();
     bytes.push(0);
     std::fs::write(&p, &bytes).unwrap_or_default();
@@ -414,8 +419,14 @@ fn an_out_of_range_guess_index_is_rejected() {
     let p = temp("wordle-rs-cache-guess.bin");
 
     save(&p, tree, &meta).unwrap_or_default();
+    assert!(
+        load(&p, hash, probes.len(), answers.len())
+            .unwrap_or_default()
+            .is_some()
+    );
     let mut bytes = std::fs::read(&p).unwrap_or_default();
-    bytes[56..58].copy_from_slice(&u16::MAX.to_le_bytes());
+    let total = u16::try_from(probes.len() + answers.len()).expect("fixture fits u16");
+    bytes[56..58].copy_from_slice(&total.to_le_bytes());
     std::fs::write(&p, &bytes).unwrap_or_default();
 
     assert!(
