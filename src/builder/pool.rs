@@ -26,13 +26,7 @@ impl Job {
             let cand = match outcome {
                 Ok(c) => c,
                 Err(payload) => {
-                    let mut slot = self
-                        .failure
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if slot.is_none() {
-                        *slot = Some(payload);
-                    }
+                    self.store_failure(payload);
                     break;
                 }
             };
@@ -41,6 +35,16 @@ impl Job {
                     r.push(cand);
                 }
             }
+        }
+    }
+
+    fn store_failure(&self, payload: Box<dyn Any + Send>) {
+        let mut slot = self
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(payload);
         }
     }
 }
@@ -211,7 +215,9 @@ fn worker(shared: &Arc<Shared>) {
         };
 
         if let Some(job) = job {
-            job.run();
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| job.run())) {
+                job.store_failure(payload);
+            }
         }
 
         let mut st = shared
@@ -248,26 +254,82 @@ mod tests {
         Box::new(move || cand(index))
     }
 
-    #[test]
-    fn panic_in_a_task_propagates_instead_of_deadlocking() {
-        let pool = Pool::new(2);
-        let boom: Task = Box::new(|| panic!("task boom"));
-        let tasks = vec![task(1), boom, task(3)];
-        let outcome = catch_unwind(AssertUnwindSafe(|| pool.run(tasks)));
-        assert!(outcome.is_err(), "the task panic must reach the caller");
+    fn assert_boom(outcome: Result<Vec<Candidate>, Box<dyn Any + Send>>) {
+        match outcome {
+            Ok(_) => panic!("the task panic must reach the caller"),
+            Err(payload) => {
+                let text = if let Some(s) = payload.downcast_ref::<&str>() {
+                    (*s).to_owned()
+                } else if let Some(s) = payload.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    String::new()
+                };
+                assert_eq!(text, "task boom");
+            }
+        }
     }
 
-    #[test]
-    fn pool_stays_usable_after_a_task_panic() {
-        let pool = Pool::new(2);
-        let boom: Task = Box::new(|| panic!("task boom"));
-        let _ = catch_unwind(AssertUnwindSafe(|| pool.run(vec![task(1), boom])));
+    fn run_indices(pool: &Pool) -> Vec<u16> {
         let mut indices: Vec<u16> = pool
             .run(vec![task(7), task(8)])
             .iter()
             .map(|c| c.index)
             .collect();
         indices.sort_unstable();
-        assert_eq!(indices, vec![7, 8]);
+        indices
+    }
+
+    #[test]
+    fn panic_in_a_task_propagates_instead_of_deadlocking() {
+        let pool = Pool::new(2);
+        let boom: Task = Box::new(|| panic!("task boom"));
+        let tasks = vec![task(1), boom, task(3)];
+        assert_boom(catch_unwind(AssertUnwindSafe(|| pool.run(tasks))));
+    }
+
+    #[test]
+    fn pool_stays_usable_after_a_task_panic() {
+        let pool = Pool::new(2);
+        let boom: Task = Box::new(|| panic!("task boom"));
+        assert_boom(catch_unwind(AssertUnwindSafe(|| {
+            pool.run(vec![task(1), boom])
+        })));
+        assert_eq!(run_indices(&pool), vec![7, 8]);
+    }
+
+    #[test]
+    fn panic_on_either_executor_still_completes_the_job() {
+        use std::sync::mpsc;
+        let pool = Pool::new(2);
+        let (tx, rx) = mpsc::channel::<()>();
+        let rx = Arc::new(Mutex::new(rx));
+        let blocker: Task = {
+            let rx = Arc::clone(&rx);
+            Box::new(move || {
+                let _ = rx
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv();
+                cand(1)
+            })
+        };
+        let boom: Task = Box::new(move || {
+            let _ = tx.send(());
+            panic!("task boom")
+        });
+        let tasks = vec![blocker, boom, task(3)];
+        assert_boom(catch_unwind(AssertUnwindSafe(|| pool.run(tasks))));
+        assert_eq!(run_indices(&pool), vec![7, 8]);
+    }
+
+    #[test]
+    fn single_worker_pool_propagates_and_recovers() {
+        let pool = Pool::new(1);
+        let boom: Task = Box::new(|| panic!("task boom"));
+        assert_boom(catch_unwind(AssertUnwindSafe(|| {
+            pool.run(vec![boom, task(2)])
+        })));
+        assert_eq!(run_indices(&pool), vec![7, 8]);
     }
 }
