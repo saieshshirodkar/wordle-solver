@@ -415,7 +415,7 @@ fn the_whole_list_still_solves() {
     let sample = answers();
     assert!(sample.len() > 2000);
 
-    let mut b = Builder::new(sample.clone(), vec![]).unwrap_or_else(|e| panic!("{e}"));
+    let mut b = auto_builder(sample.clone(), vec![]);
     b.build().unwrap_or_else(|e| panic!("{e}"));
     let tree = b.tree().clone();
     assert!(tree.validate());
@@ -514,7 +514,7 @@ fn a_different_root_gives_a_different_tree() {
 
 #[test]
 fn the_answers_only_path_builds_a_usable_tree() {
-    let mut b = Builder::new(answers(), Vec::new()).unwrap_or_else(|e| panic!("{e}"));
+    let mut b = auto_builder(answers(), Vec::new());
     b.build().unwrap_or_else(|e| panic!("{e}"));
     let tree = b.tree().clone();
     assert!(tree.validate());
