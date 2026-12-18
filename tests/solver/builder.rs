@@ -14,6 +14,18 @@ fn enc(s: &str) -> Word {
     try_encode(s).unwrap_or(0)
 }
 
+fn auto_builder(answers: Vec<Word>, probes: Vec<Word>) -> Builder {
+    Builder::with_config(
+        answers,
+        probes,
+        Config {
+            root: None,
+            ..Config::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
 #[test]
 fn threads_available_is_never_zero() {
     assert!(threads_available() >= 1);
@@ -88,8 +100,7 @@ fn overlapping_probes_and_answers_are_rejected() {
 
 #[test]
 fn probe_only_pool_is_fine() {
-    let mut b =
-        Builder::new(vec![enc("soare")], vec![enc("crane")]).unwrap_or_else(|e| panic!("{e}"));
+    let mut b = auto_builder(vec![enc("soare")], vec![enc("crane")]);
     assert!(b.guesses().contains(&enc("crane")));
     assert!(b.guesses().contains(&enc("soare")));
     b.build().unwrap_or_default();
@@ -117,7 +128,7 @@ fn tree_accessor_is_the_owned_tree() {
 #[test]
 fn single_answer_solves_in_one() {
     let one = enc("soare");
-    let mut b = Builder::new(vec![one], vec![]).unwrap_or_else(|e| panic!("{e}"));
+    let mut b = auto_builder(vec![one], vec![]);
     b.build().unwrap_or_else(|e| panic!("{e}"));
     let tree = b.tree().clone();
     assert!(tree.validate());
@@ -134,7 +145,7 @@ fn single_answer_solves_in_one() {
 fn two_answers_build_one_edge() {
     let a = enc("soare");
     let b = enc("crane");
-    let mut builder = Builder::new(vec![a, b], vec![]).unwrap_or_else(|e| panic!("{e}"));
+    let mut builder = auto_builder(vec![a, b], vec![]);
     builder.build().unwrap_or_else(|e| panic!("{e}"));
     let tree = builder.tree();
     assert!(tree.validate());
@@ -447,6 +458,33 @@ fn a_forced_root_is_the_first_guess() {
     let guesses = b.guesses();
     let word = wordle_solver::encode::decode(guesses[tree.guess_at(0) as usize]);
     assert_eq!(word, "raise");
+}
+
+#[test]
+fn a_config_root_is_canonicalized() {
+    let config = Config {
+        root: Some(" RAISE ".into()),
+        ..Config::default()
+    };
+    let b = build_with(config);
+    let tree = b.tree();
+    let guesses = b.guesses();
+    let word = wordle_solver::encode::decode(guesses[tree.guess_at(0) as usize]);
+    assert_eq!(word, "raise");
+}
+
+#[test]
+fn an_unknown_config_root_is_rejected() {
+    let config = Config {
+        root: Some("zzzzz".into()),
+        ..Config::default()
+    };
+    let mut b = Builder::with_config(answers(), probes(), config).unwrap_or_else(|e| panic!("{e}"));
+    let err = b.build().expect_err("an unknown root must fail the build");
+    assert!(
+        matches!(err, Error::BadRoot(ref w) if w == "zzzzz"),
+        "got {err:?}"
+    );
 }
 
 #[test]

@@ -117,13 +117,21 @@ impl Builder {
             self.config.lambda,
             self.config.green,
         ));
-        self.forced_root = self
-            .config
-            .root
-            .as_deref()
-            .and_then(crate::encode::try_encode)
-            .and_then(|x| self.data.guesses.iter().position(|&g| g == x))
-            .and_then(|i| u16::try_from(i).ok());
+        self.forced_root = match self.config.root.as_deref() {
+            None => None,
+            Some(word) => {
+                let bad = || Error::BadRoot(word.to_owned());
+                let canon = word.trim().to_ascii_lowercase();
+                let enc = crate::encode::try_encode(&canon).ok_or_else(bad)?;
+                let idx = self
+                    .data
+                    .guesses
+                    .iter()
+                    .position(|&g| g == enc)
+                    .ok_or_else(bad)?;
+                Some(u16::try_from(idx).map_err(|_| bad())?)
+            }
+        };
         self.rebuild()
     }
 
