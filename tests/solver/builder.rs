@@ -68,8 +68,7 @@ fn exactly_at_the_answer_cap_is_accepted() {
 #[test]
 fn duplicate_answers_are_rejected() {
     let err = Builder::new(vec![enc("soare"), enc("soare")], vec![])
-        .err()
-        .expect("duplicate answers must fail");
+        .expect_err("duplicate answers must fail");
     assert!(
         matches!(err, Error::Duplicate { ref path, ref word } if path == "answers" && word == "soare"),
         "got {err:?}"
@@ -79,8 +78,7 @@ fn duplicate_answers_are_rejected() {
 #[test]
 fn duplicate_probes_are_rejected() {
     let err = Builder::new(vec![enc("soare")], vec![enc("crane"), enc("crane")])
-        .err()
-        .expect("duplicate probes must fail");
+        .expect_err("duplicate probes must fail");
     assert!(
         matches!(err, Error::Duplicate { ref path, ref word } if path == "probes" && word == "crane"),
         "got {err:?}"
@@ -89,9 +87,7 @@ fn duplicate_probes_are_rejected() {
 
 #[test]
 fn overlapping_probes_and_answers_are_rejected() {
-    let err = Builder::new(vec![enc("soare")], vec![enc("soare")])
-        .err()
-        .expect("overlap must fail");
+    let err = Builder::new(vec![enc("soare")], vec![enc("soare")]).expect_err("overlap must fail");
     assert!(
         matches!(err, Error::Duplicate { ref path, ref word } if path == "probes/answers" && word == "soare"),
         "got {err:?}"

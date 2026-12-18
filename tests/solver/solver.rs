@@ -223,7 +223,7 @@ fn benchmark_worst_is_the_slowest_secret() {
 #[test]
 fn default_bench_is_all_zero() {
     let b = wordle_solver::solver::Bench::default();
-    assert!(b.counts.is_empty());
+    assert_eq!(b.counts.len(), 0);
     assert_eq!(b.total, 0);
     assert_eq!(b.worst, 0);
     assert_eq!(b.failed, 0);

@@ -127,8 +127,8 @@ fn costs_decrease_toward_the_leaves() {
     for n in 0..t.node_count() {
         let off = t.offset[n] as usize;
         let cnt = t.count[n] as usize;
-        for e in off..off + cnt {
-            let child = usize::from(t.child[e]);
+        for &child_id in &t.child[off..off + cnt] {
+            let child = usize::from(child_id);
             assert!(cost[child] < cost[n], "node {child} not cheaper than {n}");
         }
     }
@@ -137,10 +137,7 @@ fn costs_decrease_toward_the_leaves() {
 #[test]
 fn root_cost_is_the_first_entry() {
     let t = &optimized4().0;
-    #[expect(clippy::float_cmp, reason = "identity against the same recurrence")]
-    {
-        assert_eq!(t.root_cost(), t.costs()[0]);
-    }
+    assert_eq!(t.root_cost(), t.costs()[0]);
 }
 
 #[test]
@@ -274,11 +271,13 @@ fn validate_accepts_a_maximal_chain() {
     let mut t = Tree::default();
     for i in 0..NONE as usize {
         let cnt = u8::from(i + 1 < NONE as usize);
-        t.push_node(i as u32, cnt, 0, 1).expect("chain node fits");
+        let off = u32::try_from(i).expect("offset fits u32");
+        t.push_node(off, cnt, 0, 1).expect("chain node fits");
     }
     for i in 0..NONE as usize - 1 {
         t.pattern.push(7);
-        t.child.push((i + 1) as u16);
+        t.child
+            .push(u16::try_from(i + 1).expect("child id fits u16"));
     }
     assert_eq!(t.node_count(), NONE as usize);
     assert!(t.validate());

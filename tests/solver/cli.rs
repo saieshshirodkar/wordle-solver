@@ -16,7 +16,7 @@ fn defaults_point_at_the_shipped_data() {
     assert!(!o.answers_only);
     assert!(o.root.is_none());
     assert!(o.rounds.is_none());
-    assert!(o.feedback.is_empty());
+    assert_eq!(o.feedback.as_str(), "");
 }
 
 #[test]
