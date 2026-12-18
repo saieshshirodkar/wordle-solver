@@ -6,13 +6,13 @@ use crate::tree::Tree;
 use crate::types::Word;
 
 const MAGIC: &[u8; 8] = b"WDLR4\0\0\0";
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const HEADER_LEN: usize = 56;
 const NODE_STRIDE: usize = 11;
 const MAX_NODES: u32 = 65_535;
 const MAX_EDGES: u32 = MAX_NODES * 64;
 
-pub const BUILD_ID: u32 = 1;
+pub const BUILD_ID: u32 = 2;
 
 static SAVE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -31,10 +31,14 @@ pub fn hash_inputs(probes: &[Word], answers: &[Word], config: &Config) -> u64 {
     mix(&mut h, config.lambda.to_bits());
     mix(&mut h, u64::from(config.green));
     mix(&mut h, u64::from(config.stat as u32));
+    mix(&mut h, u64::try_from(probes.len()).unwrap_or(u64::MAX));
+    mix(&mut h, u64::try_from(answers.len()).unwrap_or(u64::MAX));
     match &config.root {
         Some(w) => {
+            let canon = w.trim().to_ascii_lowercase();
             mix(&mut h, 1);
-            for b in w.as_bytes() {
+            mix(&mut h, u64::try_from(canon.len()).unwrap_or(u64::MAX));
+            for b in canon.as_bytes() {
                 mix(&mut h, u64::from(*b));
             }
         }

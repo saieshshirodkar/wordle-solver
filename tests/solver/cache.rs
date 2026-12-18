@@ -4,7 +4,7 @@ use wordle_solver::solver::{secrets, walk};
 
 use super::{optimized2, optimized4, temp};
 
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 fn roundtrip(rounds: usize) -> &'static (wordle_solver::tree::Tree, Vec<u64>, Vec<u64>) {
     if rounds == 2 {
@@ -42,16 +42,14 @@ fn hash_separates_different_lists() {
 }
 
 #[test]
-fn hash_only_covers_the_concatenation() {
-    assert_eq!(
+fn hash_covers_the_probe_answer_split() {
+    assert_ne!(
         hash_inputs(&[1, 2, 3], &[4], &cfg()),
         hash_inputs(&[1, 2], &[3, 4], &cfg()),
-        "the split between probes and answers is not hashed; Meta::matches covers it"
     );
-    assert_eq!(
+    assert_ne!(
         hash_inputs(&[1], &[], &cfg()),
         hash_inputs(&[], &[1], &cfg()),
-        "the split is not hashed"
     );
 }
 
@@ -73,6 +71,15 @@ fn hash_responds_to_the_root_word() {
     let mut b = cfg();
     b.root = Some("raise".into());
     assert_ne!(hash_inputs(&[], &[], &a), hash_inputs(&[], &[], &b));
+}
+
+#[test]
+fn hash_canonicalizes_the_root_word() {
+    let mut a = cfg();
+    a.root = Some("SALET".into());
+    let mut b = cfg();
+    b.root = Some(" salet ".into());
+    assert_eq!(hash_inputs(&[], &[], &a), hash_inputs(&[], &[], &b));
 }
 
 #[test]
