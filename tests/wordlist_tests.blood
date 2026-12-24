@@ -1,0 +1,83 @@
+namespace wordle_solver
+
+priv fn load_error_message(path: str) -> str needs { std.sys.Fs } {
+    try { load_words(path)?; "" } catch { e => message(e) }
+}
+
+test "wordlist loads the shipped answers in order" {
+    provide { std.sys.SystemFs } {
+        let a = load_words("data/answers.txt")?
+        assert a.len() == 2315
+        for i in 1..a.len() {
+            assert decode(a[i - 1]) < decode(a[i])
+        }
+        for w in a.view_of() {
+            let s = decode(w)
+            assert s.len() == 5
+            for i in 0..5 {
+                let c = s.byte(i)
+                assert c >= 'a' && c <= 'z'
+            }
+        }
+        let probes = load_words("data/guesses.txt")?
+        assert probes.len() == 10657
+    }
+}
+
+test "wordlist rejects missing empty and blank files" {
+    provide { std.sys.MemFs } {
+        assert load_error_message("definitely-not-here.txt") == "No such file or directory (os error 2)"
+        std.sys.write_text("empty.txt", "")?
+        assert load_error_message("empty.txt") == "empty.txt: no words"
+        std.sys.write_text("blank.txt", "\n\n   \n\t\n")?
+        assert load_error_message("blank.txt") == "blank.txt: no words"
+    }
+}
+
+test "wordlist rejects wrong length char and duplicates" {
+    provide { std.sys.MemFs } {
+        for body in ["soar\n", "soaree\n", "s\n"] {
+            std.sys.write_text("len.txt", body)?
+            let m = load_error_message("len.txt")
+            assert m.contains("has wrong length")
+        }
+        for body in ["so4re\n", "so.re\n", "s_rex\n", "s-rex\n"] {
+            std.sys.write_text("char.txt", body)?
+            let m = load_error_message("char.txt")
+            assert m.contains("non a-z")
+        }
+        std.sys.write_text("mb.txt", "söare\n")?
+        assert load_error_message("mb.txt").contains("has wrong length")
+        std.sys.write_text("up.txt", "SOARE\n")?
+        assert load_error_message("up.txt").contains("non a-z")
+        std.sys.write_text("dup.txt", "soare\ncrane\nsoare\n")?
+        assert load_error_message("dup.txt") == "dup.txt: duplicate word 'soare'"
+        std.sys.write_text("dup2.txt", "soare\nsoare\n")?
+        assert load_error_message("dup2.txt").contains("duplicate word")
+    }
+}
+
+test "wordlist splits on any whitespace and preserves order" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("ws.txt", "soare crane\tslate\n\r\nraise\n")?
+        let loaded = load_words("ws.txt")?
+        assert loaded == vec_of_words(["soare", "crane", "slate", "raise"])
+        std.sys.write_text("order.txt", "zzzxx\naaaaa\nmmmmm\n")?
+        let ordered = load_words("order.txt")?
+        assert ordered == vec_of_words(["zzzxx", "aaaaa", "mmmmm"])
+        std.sys.write_text("one.txt", "soare\n")?
+        assert load_words("one.txt")?.len() == 1
+    }
+}
+
+test "wordlist ensure helpers report first offender" {
+    let dup = try { ensure_unique(vec_of_words(["soare", "crane", "soare"]).view_of(), "answers")?; "" } catch {
+        e => message(e)
+    }
+    assert dup == "answers: duplicate word 'soare'"
+    let both = vec_of_words(["soare"])
+    let overlap = try { ensure_disjoint(both.view_of(), both.view_of())?; "" } catch {
+        e => message(e)
+    }
+    assert overlap == "probes/answers: duplicate word 'soare'"
+}

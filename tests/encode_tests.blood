@@ -1,0 +1,64 @@
+namespace wordle_solver
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() {
+        n += 1
+    }
+    n
+}
+
+test "encode roundtrips real words" {
+    for w in ["soare", "emcee", "crypt", "molar", "aahed", "abaca", "abbey", "raise", "trace", "lares", "crane", "slate", "audio"] {
+        assert decode(enc_word(w)) == w
+    }
+}
+
+test "encode encoding is position packed" {
+    let w = enc_word("abcde")
+    let letters: [u8; 5] = ['a', 'b', 'c', 'd', 'e']
+    for i in 0..WORD_LEN {
+        assert ((w >> (i * 8)) & 255) == (letters[i] - 'a').to_u64()
+    }
+}
+
+test "encode rejects wrong length and case" {
+    assert try_encode("") is .None
+    assert try_encode("a") is .None
+    assert try_encode("abcd") is .None
+    assert try_encode("abcdef") is .None
+    assert try_encode("abcdefghijklmnopqrstuvwxyz") is .None
+    assert try_encode("ABCDE") is .None
+    assert try_encode("Soare") is .None
+    assert try_encode("soarE") is .None
+}
+
+test "encode rejects non letters and multibyte" {
+    assert try_encode("ab1de") is .None
+    assert try_encode("ab de") is .None
+    assert try_encode("ab.de") is .None
+    assert try_encode("{[{[{") is .None
+    assert try_encode("söare") is .None
+    assert try_encode("ab€de") is .None
+}
+
+test "encode accepts boundaries" {
+    assert enc_word("aaaaa") == 0
+    assert decode(0) == "aaaaa"
+    assert decode(enc_word("zzzzz")) == "zzzzz"
+}
+
+test "encode decode never panics on unencoded values" {
+    for code in [std.u64.MAX, 81985529216486895, 65280, 65535] {
+        assert char_count(decode(code)) == WORD_LEN
+    }
+}
+
+test "encode decode is injective on encoded words" {
+    let seen: Set<u64> = Set.new()
+    for w in ["aaaaa", "zzzzz", "soare", "crane", "abaca", "raise"] {
+        let code = enc_word(w)
+        assert seen.insert(move code)
+        assert decode(code) == w
+    }
+}

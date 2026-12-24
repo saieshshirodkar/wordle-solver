@@ -1,0 +1,156 @@
+namespace wordle_solver
+
+priv fn cache_cfg() -> Config {
+    Config.default()
+}
+
+priv fn header_bytes(version: u32, nodes: u32, edges: u32, hash: u64) -> Vec<u8> {
+    let h = std.bytes.Bytes.with_capacity(56)
+    h.push_bytes(MAGIC)
+    while h.len() < 56 {
+        h.push_byte(0)
+    }
+    h.put_u32_le(8, version)
+    h.put_u32_le(12, nodes)
+    h.put_u32_le(16, edges)
+    h.put_u64_le(36, hash)
+    std.bytes.Bytes.into_vec(move h)
+}
+
+test "cache hash covers every input" {
+    let empty_words: Vec<u64> = []
+    let a = vec_of_words(["soare", "crane"])
+    assert hash_inputs(a.view_of(), a.view_of(), cache_cfg()) == hash_inputs(a.view_of(), a.view_of(), cache_cfg())
+    assert hash_inputs([1, 2], [3], cache_cfg()) != hash_inputs([1, 3], [2], cache_cfg())
+    assert hash_inputs([1], [2], cache_cfg()) != hash_inputs([2], [1], cache_cfg())
+    assert hash_inputs([1, 2, 3], [4], cache_cfg()) != hash_inputs([1, 2], [3, 4], cache_cfg())
+    let base: Vec<u64> = []
+    for n in 1..100 {
+        base.push(n)
+    }
+    let changed: Vec<u64> = []
+    for w in base.view_of() {
+        changed.push(w)
+    }
+    changed[42] = 999
+    assert hash_inputs(base.view_of(), empty_words.view_of(), cache_cfg()) != hash_inputs(changed.view_of(), empty_words.view_of(), cache_cfg())
+    let root_a = Config { root: .Some("trace"), ..Config.default() }
+    let root_b = Config { root: .Some("raise"), ..Config.default() }
+    assert hash_inputs([], [], root_a) != hash_inputs([], [], root_b)
+    let root_upper = Config { root: .Some("SALET"), ..Config.default() }
+    let root_spaced = Config { root: .Some(" salet "), ..Config.default() }
+    assert hash_inputs([], [], root_upper) == hash_inputs([], [], root_spaced)
+    assert hash_inputs([], [], Config { rounds: 1, ..Config.default() }) != hash_inputs([], [], Config { rounds: 2, ..Config.default() })
+    assert hash_inputs([], [], Config { lambda: 0.0, ..Config.default() }) != hash_inputs([], [], Config { lambda: 0.5, ..Config.default() })
+    assert hash_inputs([], [], Config { green: false, ..Config.default() }) != hash_inputs([], [], Config { green: true, ..Config.default() })
+    assert hash_inputs([], [], Config { root: .Some("trace"), ..Config.default() }) != hash_inputs([], [], Config { root: .None, ..Config.default() })
+    assert hash_inputs([], [], Config { stat: .Mean, ..Config.default() }) != hash_inputs([], [], Config { stat: .Min, ..Config.default() })
+}
+
+test "cache meta records and matches" {
+    let m = Meta.new(10657, 2315, 6, 7949)
+    assert m.num_probes == 10657
+    assert m.num_answers == 2315
+    assert m.worst == 6
+    assert m.total == 7949
+    assert m.input_hash == 0
+    let keyed = Meta { input_hash: 3735928559, ..m }
+    assert keyed.matches(3735928559, 10657, 2315)
+    assert !keyed.matches(4660, 10657, 2315)
+    assert !keyed.matches(3735928559, 10658, 2315)
+    assert !keyed.matches(3735928559, 10657, 2316)
+    let other = Meta { input_hash: 3735928559, worst: 1, total: 1, ..m }
+    assert keyed.matches(other.input_hash, 10657, 2315)
+    let d = Meta.default()
+    assert d.input_hash == 0 && d.num_probes == 0 && d.num_answers == 0 && d.worst == 0 && d.total == 0
+}
+
+test "cache roundtrip is lossless under MemFs" {
+    provide { std.sys.MemFs } {
+        let empty_words: Vec<u64> = []
+        let tree = two_node_tree()?
+        let answers = vec_of_words(["soare", "crane"])
+        let hash = hash_inputs(empty_words.view_of(), answers.view_of(), cache_cfg())
+        let meta0 = Meta.new(0, 2, 6, 8020)
+        let meta = Meta { input_hash: hash, ..meta0 }
+        save("c.bin", tree, meta)?
+        let loaded = load("c.bin", hash, 0, 2)?
+        match loaded {
+            .Some(pair) => {
+                assert pair.0.guess == tree.guess
+                assert pair.0.offset == tree.offset
+                assert pair.0.count == tree.count
+                assert pair.0.pattern == tree.pattern
+                assert pair.0.child == tree.child
+                assert pair.0.weight == tree.weight
+                assert pair.1.input_hash == hash
+                assert pair.1.worst == 6
+                assert pair.1.total == 8020
+                assert pair.1.num_probes == 0
+                assert pair.1.num_answers == 2
+                let counts = secrets(answers.view_of())
+                let s = Secrets.new(answers.view_of(), counts.view_of())
+                assert walk(pair.0, answers.view_of(), s, 0) == walk(tree, answers.view_of(), s, 0)
+                assert walk(pair.0, answers.view_of(), s, 1) == walk(tree, answers.view_of(), s, 1)
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "cache rejects missing short garbage and bad headers" {
+    provide { std.sys.MemFs } {
+        assert (load("absent.bin", 0, 0, 0)?) is .None
+        std.sys.write_text("short.bin", "WDLR4")?
+        assert (load("short.bin", 0, 0, 0)?) is .None
+        std.sys.write_text("garbage.bin", "not a wordle tree at all, just bytes")?
+        assert (load("garbage.bin", 0, 0, 0)?) is .None
+        std.sys.write_text("magic.bin", "XXXXXXXXXXXX")?
+        assert (load("magic.bin", 0, 0, 0)?) is .None
+        std.sys.Fs.write("version.bin", header_bytes(VERSION - 1, 1, 0, 0))?
+        assert (load("version.bin", 0, 0, 0)?) is .None
+        std.sys.Fs.write("nodes.bin", header_bytes(VERSION, 0, 0, 0))?
+        assert (load("nodes.bin", 0, 0, 0)?) is .None
+        std.sys.Fs.write("absurd.bin", header_bytes(VERSION, std.u32.MAX, 0, 0))?
+        assert (load("absurd.bin", 0, 0, 0)?) is .None
+        std.sys.Fs.write("trunc.bin", header_bytes(VERSION, 10, 10, 0))?
+        assert (load("trunc.bin", 0, 0, 0)?) is .None
+    }
+}
+
+test "cache rejects wrong hash mutated and trailing bodies" {
+    provide { std.sys.MemFs } {
+        let empty_words: Vec<u64> = []
+        let tree = two_node_tree()?
+        let answers = vec_of_words(["soare", "crane"])
+        let hash = hash_inputs(empty_words.view_of(), answers.view_of(), cache_cfg())
+        let meta0 = Meta.new(0, 2, 6, 8020)
+        let meta = Meta { input_hash: hash, ..meta0 }
+        save("m.bin", tree, meta)?
+        assert (load("m.bin", 0, 0, 2)?) is .None
+        assert (load("m.bin", hash, 1, 2)?) is .None
+        assert (load("m.bin", hash, 0, 3)?) is .None
+        let other_hash = hash_inputs(empty_words.view_of(), answers.view_of(), Config { root: .Some("raise"), ..Config.default() })
+        assert (load("m.bin", other_hash, 0, 2)?) is .None
+        assert (load("m.bin", hash, 0, 2)?) is .Some(_)
+        let bytes = std.sys.Fs.read("m.bin")?
+        bytes[62] = 0
+        bytes[63] = 0
+        std.sys.Fs.write("m.bin", bytes)?
+        assert (load("m.bin", hash, 0, 2)?) is .None
+        save("m.bin", tree, meta)?
+        let grown = std.sys.Fs.read("m.bin")?
+        grown.push(0)
+        std.sys.Fs.write("m.bin", grown)?
+        assert (load("m.bin", hash, 0, 2)?) is .None
+        save("m.bin", tree, meta)?
+        let guessed = std.sys.Fs.read("m.bin")?
+        guessed[56] = 2
+        guessed[57] = 0
+        std.sys.Fs.write("m.bin", guessed)?
+        assert (load("m.bin", hash, 0, 2)?) is .None
+        let empty_meta = Meta { input_hash: 42, ..Meta.new(0, 1, 0, 0) }
+        save("empty.bin", Tree.new(), empty_meta)?
+        assert (load("empty.bin", 42, 0, 1)?) is .None
+    }
+}

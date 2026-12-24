@@ -1,0 +1,46 @@
+namespace wordle_solver
+
+// Live buckets are ([(pattern, bucket size, offset in next level); 243], count).
+
+/// Split the current level by feedback for `guess`, excluding the all-green
+/// bucket, and lay the buckets out contiguously in the next level.
+pub fn Builder.partition(mut b: Builder, level: u64, start: u64, len: u64, guess: u16) -> ([(u8, u32, u32); 243], u64) {
+    let gi = guess.to_u64()
+    let counts: [u32; 243] = [0; 243]
+    for k in 0..len {
+        let i = b.levels[level][start + k].to_u64()
+        counts[pattern_at(b, gi, i).to_u64()] += 1
+    }
+    let offs: [u32; 243] = [0; 243]
+    let pos: u32 = 0
+    for p in 0..NUM_PATTERNS {
+        offs[p] = pos
+        if p != ALL_GREEN.to_u64() {
+            pos += counts[p]
+        }
+    }
+    let next = level + 1
+    b.levels[next].clear()
+    for _ in 0..pos.to_u64() {
+        b.levels[next].push(0)
+    }
+    let write: [u32; 243] = offs
+    for k in 0..len {
+        let ai = b.levels[level][start + k]
+        let p = pattern_at(b, gi, ai.to_u64()).to_u64()
+        if p != ALL_GREEN.to_u64() {
+            b.levels[next][write[p].to_u64()] = ai
+
+            write[p] += 1
+        }
+    }
+    let live: [(u8, u32, u32); 243] = [(0, 0, 0); 243]
+    let nlive: u64 = 0
+    for p in 0..NUM_PATTERNS {
+        if p != ALL_GREEN.to_u64() && counts[p] != 0 {
+            live[nlive] = (p.to_u8(), counts[p], offs[p])
+            nlive += 1
+        }
+    }
+    (live, nlive)
+}

@@ -1,0 +1,127 @@
+namespace wordle_solver
+
+priv fn parse_or_default(args: [str]) -> Opt {
+    match parse(args) {
+        .Ok(o) => o
+        .Err(e) => {
+            assert false
+            eprintln_for_test(e)
+            Opt.default()
+        }
+    }
+}
+
+priv fn eprintln_for_test(e: str) {
+    assert !e.is_empty()
+}
+
+priv fn parse_error_text(args: [str]) -> str {
+    match parse(args) {
+        .Ok(_) => {
+            assert false
+            ""
+        }
+        .Err(e) => e
+    }
+}
+
+test "cli defaults point at the shipped data" {
+    let o = parse_or_default([])
+    assert o.list == "data/answers.txt"
+    assert o.allowed == "data/guesses.txt"
+    assert o.cache == "wordle-tree.bin"
+    assert o.benchmark
+    assert !o.no_cache && !o.help && !o.answers_only
+    assert o.root is .None
+    assert o.rounds is .None
+    assert o.feedback == ""
+}
+
+test "cli every flag is parsed" {
+    let o = parse_or_default(["--list", "a.txt", "--allowed", "b.txt", "--cache", "c.bin", "--root", "trace", "--rounds", "3", "--no-cache", "--no-bench", "--answers-only"])
+    assert o.list == "a.txt"
+    assert o.allowed == "b.txt"
+    assert o.cache == "c.bin"
+    assert o.root == .Some("trace")
+    assert o.rounds == .Some(3)
+    assert o.no_cache
+    assert !o.benchmark
+    assert o.answers_only
+    assert parse_or_default(["--help"]).help
+    assert parse_or_default(["-h"]).help
+}
+
+test "cli rejects unknown missing and bad values" {
+    assert parse_error_text(["--frobnicate"]).contains("--frobnicate")
+    assert parse_error_text(["--answers", "data/answers.txt"]).contains("--answers")
+    for flag in ["--list", "--allowed", "--cache", "--root", "--rounds"] {
+        let owned_flag = flag.clone()
+        assert parse_error_text([owned_flag]).contains("needs a value")
+    }
+    assert parse_error_text(["--rounds", "many"]).contains("many")
+    assert parse_error_text(["bbbyb", "ggggg"]).contains("only one")
+    for fb in ["bgb", "bgbybx", "xxxxx", "bgbgbgb"] {
+        let owned_fb = fb.clone()
+        assert parse_error_text([owned_fb]).contains("5 characters")
+    }
+}
+
+test "cli feedback turns off benchmark and is case insensitive" {
+    let o = parse_or_default(["bbbyb"])
+    assert o.feedback == "bbbyb"
+    assert !o.benchmark
+    let up = parse_or_default(["GGGGG"])
+    assert up.feedback == "GGGGG"
+    assert !up.benchmark
+}
+
+test "cli report formats distribution and results" {
+    provide { std.sys.Stdio.Capture } {
+        let bench = Bench { counts: [2, 3, 3, 6, 6], total: 20, avg: 4.0, stddev: 1.5, worst: 6, failed: 0 }
+        report(bench, 5, 0.001)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\ndistribution: 2:1 3:2 6:2\n\nresults\n  average:  4.0000\n  stddev:   1.5000\n  worst:    6\n  sum:      20  solve all: 1.000 ms\n"
+    }
+    provide { std.sys.Stdio.Capture } {
+        let bench = Bench { counts: [-1, 3], total: 3, avg: 3.0, stddev: 0.0, worst: 3, failed: 1 }
+        report(bench, 2, 0.0)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\ndistribution: 3:1\n\nresults\n  average:  3.0000\n  stddev:   0.0000\n  worst:    3\n  sum:      3  solve all: 0.000 ms\n  unsolved: 1 (walk failed)\n"
+    }
+}
+
+test "cli answer feedback paths" {
+    provide { std.sys.Stdio.Capture } {
+        let t = two_node_tree()?
+        let guesses = vec_of_words(["soare", "crane"])
+        answer_feedback("ggggg", t, guesses.view_of())?
+        assert std.sys.Stdio.Capture.stdout_text()? == "soare\n"
+    }
+    provide { std.sys.Stdio.Capture } {
+        let t = two_node_tree()?
+        let guesses = vec_of_words(["soare", "crane"])
+        answer_feedback("bbgyg", t, guesses.view_of())?
+        assert std.sys.Stdio.Capture.stdout_text()? == "crane\n"
+    }
+    provide { std.sys.Stdio.Capture } {
+        let t = two_node_tree()?
+        let guesses = vec_of_words(["soare", "crane"])
+        let msg = try { answer_feedback("bbbbb", t, guesses.view_of())?; "" } catch { e => message(e) }
+        assert msg == "no word matches that feedback"
+    }
+}
+
+test "cli interactive solves invalid input and quit" {
+    provide { std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let b = Builder.with_config(vec_of_words(["soare", "crane"]), [], auto_config())?
+        b.build()?
+        std.sys.Stdio.Capture.feed_text("bbgyg\n")
+        interactive(b.tree, b.guesses.view_of())?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\n=== interactive ===\nfeedback: 5 chars, g=green y=yellow b=gray (q quits)\n  guess: soare\n  feedback: \n  guess: crane  <- answer\n"
+    }
+    provide { std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let b = Builder.with_config(vec_of_words(["soare", "crane"]), [], auto_config())?
+        b.build()?
+        std.sys.Stdio.Capture.feed_text("xxxxx\nq\n")
+        interactive(b.tree, b.guesses.view_of())?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\n=== interactive ===\nfeedback: 5 chars, g=green y=yellow b=gray (q quits)\n  guess: soare\n  feedback:   need exactly 5 chars of g/y/b\n  guess: soare\n  feedback: "
+    }
+}

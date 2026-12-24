@@ -1,0 +1,179 @@
+namespace wordle_solver
+
+pub const MAGIC: [u8; 8] = b"WDLR4\x00\x00\x00"
+pub const VERSION: u32 = 7
+pub const BUILD_ID: u32 = 2
+
+priv const HEADER_LEN: u64 = 56
+priv const NODE_STRIDE: u64 = 11
+priv const MAX_NODES: u32 = 65535
+priv const MAX_EDGES: u32 = 4194240
+
+priv fn mix(mut h: u64, v: u64) {
+    for i in 0..8 {
+        h ^= (v >> (i * 8)) & 255
+        h = h.wrapping_mul(1099511628211)
+    }
+}
+
+/// FNV-1a hash over every build input, identical to the Rust cache key.
+pub fn hash_inputs(probes: [u64], answers: [u64], config: Config) -> u64 {
+    let h: u64 = 14695981039346656037
+    mix(mut h, BUILD_ID.to_u64())
+    mix(mut h, config.rounds)
+    mix(mut h, std.f64.to_bits(config.lambda))
+    mix(mut h, if config.green { 1 } else { 0 })
+    mix(mut h, config.stat.code())
+    mix(mut h, probes.len())
+    mix(mut h, answers.len())
+    match config.root {
+        .Some(w) => {
+            let canon = std.text.ascii_lower_str(w.trim())
+            mix(mut h, 1)
+            mix(mut h, canon.len())
+            for i in 0..canon.len() {
+                mix(mut h, canon.byte(i).to_u64())
+            }
+        }
+        .None => mix(mut h, 0)
+    }
+    for w in probes {
+        mix(mut h, w)
+    }
+    for w in answers {
+        mix(mut h, w)
+    }
+    h
+}
+
+/// Header metadata stored beside the tree arrays.
+@derive(Copy)
+pub struct Meta {
+    pub input_hash: u64
+    pub num_probes: u32
+    pub num_answers: u32
+    pub worst: i32
+    pub total: i64
+}
+
+pub fn Meta.new(probes: u64, answers: u64, worst: i32, total: i64) -> Meta {
+    Meta { input_hash: 0, num_probes: probes.to_u32(), num_answers: answers.to_u32(), worst, total }
+}
+
+pub fn Meta.default() -> Meta {
+    Meta { input_hash: 0, num_probes: 0, num_answers: 0, worst: 0, total: 0 }
+}
+
+pub fn Meta.matches(m: Meta, hash: u64, probes: u64, answers: u64) -> bool {
+    m.input_hash == hash && m.num_probes.to_u64() == probes && m.num_answers.to_u64() == answers
+}
+
+priv fn get_u32(buf: [u8], at: u64) -> u32 {
+    buf[at].to_u32() | buf[at + 1].to_u32() << 8 | buf[at + 2].to_u32() << 16 | buf[at + 3].to_u32() << 24
+}
+
+priv fn get_u64(buf: [u8], at: u64) -> u64 {
+    buf[at].to_u64() | buf[at + 1].to_u64() << 8 | buf[at + 2].to_u64() << 16 | buf[at + 3].to_u64() << 24 | buf[at + 4].to_u64() << 32 | buf[at + 5].to_u64() << 40 | buf[at + 6].to_u64() << 48 | buf[at + 7].to_u64() << 56
+}
+
+priv fn get_u16(buf: [u8], at: u64) -> u16 {
+    buf[at].to_u16() | buf[at + 1].to_u16() << 8
+}
+
+/// Serialize header + node columns + edges, byte-identical to the Rust cache.
+pub fn save(path: str, tree: Tree, meta: Meta) -> () needs { std.sys.Fs } fails { Error } {
+    let nodes = tree.guess.len()
+    let out = std.bytes.Bytes.with_capacity(HEADER_LEN + nodes * NODE_STRIDE + tree.edge_count() * 3)
+    out.push_bytes(MAGIC)
+    while out.len() < HEADER_LEN {
+        out.push_byte(0)
+    }
+    out.put_u32_le(8, VERSION)
+    out.put_u32_le(12, nodes.to_u32())
+    out.put_u32_le(16, tree.edge_count().to_u32())
+    out.put_u32_le(20, meta.num_probes)
+    out.put_u32_le(24, meta.num_answers)
+    out.put_u32_le(28, if meta.worst < 0 { 0 } else { meta.worst.to_u32() })
+    out.put_u64_le(36, meta.input_hash)
+    out.put_u64_le(44, if meta.total < 0 { 0 } else { meta.total.to_u64() })
+    for i in 0..nodes {
+        out.push_u16_le(tree.guess[i])
+        out.push_u32_le(tree.offset[i])
+        out.push_byte(tree.count[i])
+        out.push_u32_le(tree.weight[i])
+    }
+    out.push_bytes(tree.pattern.view_of())
+    for c in tree.child.view_of() {
+        out.push_u16_le(c)
+    }
+    try { std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))? } catch {
+        io => fail io_failed(io)
+    }
+}
+
+/// Load a cache file; any mismatch or corruption is a miss, not an error.
+pub fn load(path: str, hash: u64, probes: u64, answers: u64) -> Option<(Tree, Meta)> needs { std.sys.Fs } fails { Error } {
+    let buf: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        io => {
+            if io.kind is .NotFound {
+                return .None
+            }
+            fail io_failed(io)
+        }
+    }
+    let view: [u8] = buf.view_of()
+    if view.len() < HEADER_LEN || !view[0..8].eq(MAGIC) || get_u32(view, 8) != VERSION {
+        return .None
+    }
+    let nodes = get_u32(view, 12)
+    let edges = get_u32(view, 16)
+    let meta = Meta.default()
+    meta.input_hash = get_u64(view, 36)
+    meta.num_probes = get_u32(view, 20)
+    meta.num_answers = get_u32(view, 24)
+    meta.worst = if get_u32(view, 28) > 2147483647 { 0 } else { get_u32(view, 28).to_i32() }
+    meta.total = if get_u64(view, 44) > 9223372036854775807 { 0 } else { get_u64(view, 44).to_i64() }
+    if nodes == 0 || nodes > MAX_NODES || edges > MAX_EDGES || !meta.matches(hash, probes, answers) {
+        return .None
+    }
+    let n = nodes.to_u64()
+    let e = edges.to_u64()
+    if view.len() != HEADER_LEN + n * NODE_STRIDE + e * 3 {
+        return .None
+    }
+    let at: u64 = HEADER_LEN
+    let guess: Vec<u16> = Vec.with_capacity(n)
+    let offset: Vec<u32> = Vec.with_capacity(n)
+    let count: Vec<u8> = Vec.with_capacity(n)
+    let weight: Vec<u32> = Vec.with_capacity(n)
+    for _ in 0..n {
+        guess.push(get_u16(view, at))
+        offset.push(get_u32(view, at + 2))
+        count.push(view[at + 6])
+        weight.push(get_u32(view, at + 7))
+        at += NODE_STRIDE
+    }
+    let pattern: Vec<u8> = Vec.with_capacity(e)
+    for i in 0..e {
+        pattern.push(view[at + i])
+    }
+    at += e
+    let child: Vec<u16> = Vec.with_capacity(e)
+    for i in 0..e {
+        child.push(get_u16(view, at + i * 2))
+    }
+    let tree = Tree { guess, offset, count, pattern, child, weight }
+    if answers > std.u64.MAX - probes {
+        return .None
+    }
+    let num_guesses = probes + answers
+    for g in tree.guess.view_of() {
+        if g.to_u64() >= num_guesses {
+            return .None
+        }
+    }
+    if !tree.validate() {
+        return .None
+    }
+    .Some((move tree, move meta))
+}

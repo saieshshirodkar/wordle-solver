@@ -1,0 +1,38 @@
+namespace wordle_solver
+
+test "types constants are self consistent" {
+    assert WORD_LEN == 5
+    assert NUM_PATTERNS == 3 * POW3[WORD_LEN - 1].to_u64()
+    assert NUM_LETTERS == 26
+    let total: u64 = 0
+    for p in POW3 {
+        total += p.to_u64()
+    }
+    assert ALL_GREEN.to_u64() == 2 * total
+    assert MAX_ANSWERS == 65535
+    assert MAX_GUESSES == 6
+}
+
+test "types pow3 weights are positional" {
+    assert POW3[0] == 1 && POW3[1] == 3 && POW3[2] == 9 && POW3[3] == 27 && POW3[4] == 81
+    for i in 1..WORD_LEN {
+        assert POW3[i] == POW3[i - 1] * 3
+    }
+}
+
+test "types letter_at reads every position" {
+    let w: u64 = 0
+    for i in 0..5 {
+        w |= i << (i * 8)
+    }
+    for i in 0..WORD_LEN {
+        assert letter_at(w, i).to_u64() == i
+    }
+    let full: u64 = 0
+    for i in 0..5 {
+        full |= 255 << (i * 8)
+    }
+    for i in 0..WORD_LEN {
+        assert letter_at(full, i) == 255
+    }
+}

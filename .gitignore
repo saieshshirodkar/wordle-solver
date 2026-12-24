@@ -1,15 +1,14 @@
-# Build
-/target
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/wordle_solver
+/wordle-solver
+/genlist
 wordle-tree.bin
 wordle-tree.bin.tmp.*
-.cache/
-
-# Personal
 AGENTS.md
-
-# Misc
-wordle-list/
-*.swp
-*.swo
-*~
-.DS_Store

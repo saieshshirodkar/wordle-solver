@@ -1,0 +1,29 @@
+namespace wordle_solver
+
+priv fn resolve_message(requested: Option<str>, configured: Option<str>, env_set: bool, probes: [u64], answers: [u64]) -> str {
+    try { resolve_root(requested, configured, env_set, probes, answers)?; "" } catch { e => message(e) }
+}
+
+test "main resolve_root precedence" {
+    let probes = vec_of_words(["crane", "salet", "raise"])
+    let answers = vec_of_words(["soare"])
+    assert resolve_root(.Some("auto"), .Some("soare"), true, probes.view_of(), answers.view_of())? is .None
+    assert resolve_root(.Some(" AUTO "), .None, false, probes.view_of(), answers.view_of())? is .None
+    assert resolve_root(.Some("CRANE"), .None, false, probes.view_of(), answers.view_of())? == .Some("crane")
+    assert resolve_root(.Some(" raise "), .None, false, probes.view_of(), answers.view_of())? == .Some("raise")
+    assert resolve_root(.Some("soare"), .None, false, probes.view_of(), answers.view_of())? == .Some("soare")
+    assert resolve_message(.Some("zzzzz"), .None, false, probes.view_of(), answers.view_of()) == "'zzzzz' is not a word in the guess list"
+    assert resolve_message(.Some("toolongword"), .None, false, probes.view_of(), answers.view_of()) == "'toolongword' is not a word in the guess list"
+}
+
+test "main resolve_root env and default branches" {
+    let probes = vec_of_words(["crane", "salet"])
+    let answers = vec_of_words(["soare"])
+    assert resolve_root(.None, .None, true, probes.view_of(), answers.view_of())? is .None
+    assert resolve_root(.None, .Some("soare"), true, probes.view_of(), answers.view_of())? == .Some("soare")
+    assert resolve_message(.None, .Some("zzzzz"), true, probes.view_of(), answers.view_of()) == "'zzzzz' is not a word in the guess list"
+    assert resolve_root(.None, .Some("soare"), false, probes.view_of(), answers.view_of())? == .Some("salet")
+    assert resolve_root(.None, .None, false, probes.view_of(), answers.view_of())? == .Some("salet")
+    let no_salet_probes = vec_of_words(["crane"])
+    assert resolve_root(.None, .Some("soare"), false, no_salet_probes.view_of(), answers.view_of())? is .None
+}

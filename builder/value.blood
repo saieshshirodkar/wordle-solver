@@ -1,0 +1,93 @@
+namespace wordle_solver
+
+/// Modelled expected guesses of the current tree.
+pub fn Builder.expected_guesses(b: Builder) -> f64 {
+    b.tree.root_cost()
+}
+
+/// Fit `h[width]` (cost-to-go at a given remaining-answer count) from a tree,
+/// by the configured statistic, a least-squares line for unseen widths, and a
+/// monotone envelope; the LUT is `w * h[w] + lambda * w * w`.
+pub fn Builder.fit_value_function(tree: Tree, max_n: u64, lambda: f64, green: bool, stat: Stat) -> ScoreTable {
+    let cost = tree.costs()
+    let buckets: Vec<Vec<f64>> = []
+    for _ in 0..max_n + 1 {
+        buckets.push([])
+    }
+    for node in 0..cost.len() {
+        let width = tree.weight[node].to_u64()
+        if width >= 1 && width <= max_n {
+            buckets[width].push(cost[node])
+        }
+    }
+    let sum: Vec<f64> = Vec.filled(max_n + 1, 0.0)
+    let hits: Vec<u32> = Vec.filled(max_n + 1, 0)
+    for width in 1..=max_n {
+        if buckets[width].is_empty() {
+            continue
+        }
+        buckets[width].sort_by { x, y =>
+            if x < y {
+                .Less
+            } else if x > y {
+                .Greater
+            } else {
+                .Equal
+            }
+        }
+        hits[width] = buckets[width].len().to_u32()
+        let pick: f64 = match stat {
+            .Mean => {
+                let acc = 0.0
+                for v in buckets[width].view_of() {
+                    acc += v
+                }
+                acc / buckets[width].len().to_f64()
+            }
+            .Median => buckets[width][buckets[width].len() / 2]
+            .Min => buckets[width][0]
+        }
+        sum[width] = pick * hits[width].to_f64()
+    }
+    let npts: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    for width in 1..=max_n {
+        if hits[width] > 1 {
+            let x = std.f64.log2(width.to_f64())
+            let y = sum[width] / hits[width].to_f64()
+            npts += 1.0
+            sx += x
+            sy += y
+            sxx += x * x
+            sxy += x * y
+        }
+    }
+    let (base, slope): (f64, f64) = if npts > 1.0 && sxx - sx * sx / npts != 0.0 {
+        let slope = (npts * sxy - sx * sy) / (npts * sxx - sx * sx)
+        ((sy - slope * sx) / npts, slope)
+    } else {
+        (1.0, 1.0)
+    }
+    let h: Vec<f64> = Vec.filled(max_n + 1, 1.0)
+    for width in 1..=max_n {
+        h[width] = if hits[width] > 0 {
+            sum[width] / hits[width].to_f64()
+        } else {
+            std.f64.max(base + slope * std.f64.log2(width.to_f64()), 1.0)
+        }
+    }
+    for width in 2..=max_n {
+        if h[width] < h[width - 1] {
+            h[width] = h[width - 1]
+        }
+    }
+    let lut: Vec<f64> = Vec.with_capacity(max_n + 1)
+    for w in 0..=max_n {
+        let f = w.to_f64()
+        lut.push(f * h[w] + lambda * f * f)
+    }
+    ScoreTable.from_lut(move lut, if green { 1.0 } else { 0.0 })
+}

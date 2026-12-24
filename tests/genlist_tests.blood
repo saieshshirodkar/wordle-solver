@@ -1,0 +1,31 @@
+namespace wordle_solver.genlist
+
+test "genlist builds a sorted unique list" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.write_text("d1.txt", "crane\nsoare\ncrane\nBADXX\ntoolong\nslate\n")?
+        std.sys.write_text("d2.txt", "raise\nsoare\r\n")?
+        std.sys.Env.Test.push_arg("d1.txt")
+        std.sys.Env.Test.push_arg("d2.txt")
+        std.sys.Env.Test.push_arg("out.txt")
+        assert genlist_main() == 0
+        assert std.sys.Fs.read_text("out.txt")? == "crane\nraise\nslate\nsoare\n"
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("d1.txt: 6 lines")
+        assert err.contains("d2.txt: 2 lines")
+        assert err.contains("8 lines across 2 dictionaries, 4 usable, 1 wrong length, 1 non a-z")
+        assert err.contains("wrote out.txt")
+    }
+}
+
+test "genlist usage and missing dictionary" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        assert genlist_main() == 2
+        assert std.sys.Stdio.Capture.stderr_text()? == "usage: genlist <dictionary>... <output>\n"
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.push_arg("nope.txt")
+        std.sys.Env.Test.push_arg("out.txt")
+        assert genlist_main() == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("cannot read nope.txt: No such file or directory (os error 2)")
+    }
+}

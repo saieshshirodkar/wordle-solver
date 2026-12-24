@@ -1,0 +1,115 @@
+namespace wordle_solver
+
+test "solver secrets and walk on a hand tree" {
+    let words = vec_of_words(["soare", "crane"])
+    let counts = secrets(words.view_of())
+    let s = Secrets.new(words.view_of(), counts.view_of())
+    assert s.len() == 2
+    assert !s.is_empty()
+    let t = two_node_tree()?
+    assert t.validate()
+    assert walk(t, words.view_of(), s, 0) == 1
+    assert walk(t, words.view_of(), s, 1) == 2
+    assert walk(t, words.view_of(), s, 0) == walk(t, words.view_of(), s, 0)
+}
+
+test "solver solve_one accepts and rejects indices" {
+    let words = vec_of_words(["soare", "crane"])
+    let counts = secrets(words.view_of())
+    let s = Secrets.new(words.view_of(), counts.view_of())
+    let t = two_node_tree()?
+    assert solve_one(t, words.view_of(), s, 0)? == 1
+    assert solve_one(t, words.view_of(), s, 1)? == 2
+    let neg = try { solve_one(t, words.view_of(), s, -1)?; "" } catch { e => message(e) }
+    assert neg == "secret index -1 out of range"
+    let past = try { solve_one(t, words.view_of(), s, 2)?; "" } catch { e => message(e) }
+    assert past == "secret index 2 out of range"
+    let huge = try { solve_one(t, words.view_of(), s, std.i32.MAX)?; "" } catch { e => message(e) }
+    assert huge.contains("out of range")
+    let empty_words: Vec<u64> = []
+    let empty_counts = secrets(empty_words.view_of())
+    let empty = Secrets.new(empty_words.view_of(), empty_counts.view_of())
+    assert empty.len() == 0
+    assert empty.is_empty()
+}
+
+test "solver bench lanes and empty input" {
+    provide { std.tasks.PoolTasks } {
+        let words = vec_of_words(["soare", "crane"])
+        let counts = secrets(words.view_of())
+        let s = Secrets.new(words.view_of(), counts.view_of())
+        let t = two_node_tree()?
+        let one = run_bench(t, words.view_of(), s, 1)
+        assert one.counts == [1, 2]
+        assert one.total == 3
+        assert one.worst == 2
+        assert one.failed == 0
+        assert one.avg == 1.5
+        assert one.stddev == 0.5
+        let many = run_bench(t, words.view_of(), s, 16)
+        assert many.counts == one.counts
+        assert many.total == one.total
+        let zero = run_bench(t, words.view_of(), s, 0)
+        assert zero.counts == one.counts
+        let wide = run_bench(t, words.view_of(), s, 100000)
+        assert wide.counts.len() == 2
+        assert wide.total == one.total
+        let empty_words: Vec<u64> = []
+    let empty_counts = secrets(empty_words.view_of())
+        let empty = Secrets.new(empty_words.view_of(), empty_counts.view_of())
+        let b = run_bench(t, words.view_of(), empty, 4)
+        assert b.counts.len() == 0
+        assert b.failed == 0
+        assert b.avg == 0.0
+        assert b.stddev == 0.0
+        assert b.worst == 0
+        assert b.total == 0
+        let d = Bench.default()
+        assert d.counts.len() == 0 && d.total == 0 && d.worst == 0 && d.failed == 0 && d.avg == 0.0 && d.stddev == 0.0
+    }
+}
+
+test "solver full greedy bench matches walks" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let answers = fixture_answers()?
+        let probes = fixture_probes()?
+        let b = Builder.new(answers.clone(), probes.clone())?
+        b.build()?
+        let counts = secrets(answers.view_of())
+        let s = Secrets.new(answers.view_of(), counts.view_of())
+        let bench = run_bench(b.tree, b.guesses.view_of(), s, 1)
+        assert bench.counts.len() == answers.len()
+        assert bench.failed == 0
+        assert bench.total == 7947
+        assert bench.worst == 6
+        let total: i64 = 0
+        let sq = 0.0
+        for c in bench.counts.view_of() {
+            total += c.to_i64()
+            let d = c.to_f64() - bench.avg
+            sq += d * d
+        }
+        assert total == bench.total
+        assert (bench.total.to_f64() / answers.len().to_f64() - bench.avg).abs() < 1e-9
+        assert (bench.total.to_f64() / answers.len().to_f64() - b.tree.root_cost()).abs() < 1e-9
+        assert ((sq / answers.len().to_f64()).sqrt() - bench.stddev).abs() < 1e-9
+        let i: u64 = 0
+        while i < answers.len() {
+            assert bench.counts[i] == walk(b.tree, b.guesses.view_of(), s, i)
+            i += 53
+        }
+        let many = run_bench(b.tree, b.guesses.view_of(), s, 16)
+        assert many.counts == bench.counts
+        let wide = run_bench(b.tree, b.guesses.view_of(), s, 100000)
+        assert wide.total == bench.total
+        assert wide.counts.len() == answers.len()
+        let hard: u64 = 0
+        for c in bench.counts.view_of() {
+            if c == bench.worst {
+                hard += 1
+            }
+        }
+        assert hard == 4
+        assert bench.counts.contains(bench.worst)
+    }
+}

@@ -1,0 +1,106 @@
+/// Build a sorted five-letter word list from dictionaries: `genlist DICT... OUT`.
+namespace wordle_solver.genlist
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        genlist_main()
+    }
+}
+
+priv fn word_cmp(a: u64, b: u64) -> std.Ordering {
+    for i in 0..wordle_solver.WORD_LEN {
+        let x = wordle_solver.letter_at(a, i)
+        let y = wordle_solver.letter_at(b, i)
+        if x < y {
+            return .Less
+        }
+        if x > y {
+            return .Greater
+        }
+    }
+    .Equal
+}
+
+priv fn genlist_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: genlist <dictionary>... <output>")
+        return 2
+    }
+    let sources: [str] = args.view_of()[0..args.len() - 1]
+    let output = args[args.len() - 1]
+    let words: Vec<u64> = []
+    let scanned: u64 = 0
+    let wrong_case: u64 = 0
+    let wrong_len: u64 = 0
+    for path in sources {
+        let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+            io => {
+                std.sys.Stdio.eprintln("cannot read $path: ${wordle_solver.io_message(io)}")
+                return 1
+            }
+        }
+        let valid = try { std.bytes.validate_utf8(bytes.view_of())?; true } catch { std.Malformed { .. } => false }
+        if !valid {
+            std.sys.Stdio.eprintln("cannot read $path: ${wordle_solver.UTF8_MESSAGE}")
+            return 1
+        }
+        let here: u64 = 0
+        let start: u64 = 0
+        let len = bytes.len()
+        while start <= len {
+            let end = start
+            while end < len && bytes[end] != '\n' {
+                end += 1
+            }
+            let seg_end = end
+            if seg_end > start && bytes[seg_end - 1] == '\r' {
+                seg_end -= 1
+            }
+            if seg_end > start {
+                here += 1
+                let seg: [u8] = bytes.view_of()[start..seg_end]
+                if seg.len() != wordle_solver.WORD_LEN {
+                    wrong_len += 1
+                } else {
+                    match wordle_solver.try_encode_bytes(seg) {
+                        .Some(w) => words.push(w)
+                        .None => wrong_case += 1
+                    }
+                }
+            }
+            if end >= len {
+                break
+            }
+            start = end + 1
+        }
+        scanned += here
+        std.sys.Stdio.eprintln("$path: $here lines")
+    }
+    if words.is_empty() {
+        std.sys.Stdio.eprintln("no ${wordle_solver.WORD_LEN}-letter words found")
+        return 1
+    }
+    words.sort_by { a, b => word_cmp(a, b) }
+    let unique: Vec<u64> = []
+    for w in words.view_of() {
+        if unique.is_empty() || unique[unique.len() - 1] != w {
+            unique.push(w)
+        }
+    }
+    let body = std.bytes.Bytes.with_capacity(unique.len() * 6)
+    for w in unique.view_of() {
+        body.push_str(wordle_solver.decode(w))
+        body.push_byte('\n')
+    }
+    let text = body.to_str() ?? ""
+    try { std.sys.write_text(output, text)? } catch {
+        io => {
+            std.sys.Stdio.eprintln("cannot write $output: ${wordle_solver.io_message(io)}")
+            return 1
+        }
+    }
+    std.sys.Stdio.eprintln("$scanned lines across ${sources.len()} dictionaries, ${unique.len()} usable, $wrong_len wrong length, $wrong_case non a-z")
+    std.sys.Stdio.eprintln("wrote $output")
+    0
+}

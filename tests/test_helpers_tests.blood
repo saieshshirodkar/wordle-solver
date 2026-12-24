@@ -1,0 +1,26 @@
+namespace wordle_solver
+
+/// Shared test helpers (one declaration per name, package-wide).
+priv fn enc_word(s: str) -> u64 {
+    try_encode(s) ?? 0
+}
+
+priv fn vec_of_words(words: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for w in words.view_of() {
+        out.push(enc_word(w))
+    }
+    out
+}
+
+priv fn fixture_answers() -> Vec<u64> needs { std.sys.Fs } fails { Error } {
+    load_words("data/answers.txt")?
+}
+
+priv fn fixture_probes() -> Vec<u64> needs { std.sys.Fs } fails { Error } {
+    load_words("data/guesses.txt")?
+}
+
+priv fn auto_config() -> Config {
+    Config { root: .None, ..Config.default() }
+}

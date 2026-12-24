@@ -1,0 +1,94 @@
+namespace wordle_solver
+
+priv fn rank(w: u64) -> u32 {
+    let n: u32 = 0
+    let m: u32 = 1
+    for i in 0..WORD_LEN {
+        n += letter_at(w, i).to_u32() * m
+        m *= 26
+    }
+    n
+}
+
+priv fn is_ascii_ws(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12
+}
+
+/// Reject the first repeated word, in list order.
+pub fn ensure_unique(words: [u64], path: str) -> () fails { Error } {
+    let seen: Set<u64> = Set.new()
+    for w in words {
+        if !seen.insert(move w) {
+            fail .Duplicate { path: path.clone(), word: decode(w) }
+        }
+    }
+}
+
+/// Reject the first answer that also appears among the probes.
+pub fn ensure_disjoint(probes: [u64], answers: [u64]) -> () fails { Error } {
+    let probe_set: Set<u64> = Set.new()
+    for w in probes {
+        let _ = probe_set.insert(move w)
+    }
+    for w in answers {
+        if probe_set.contains(w) {
+            fail .Duplicate { path: "probes/answers", word: decode(w) }
+        }
+    }
+}
+
+/// Load a whitespace-separated word list, preserving file order. A duplicate
+/// report names the smallest duplicated rank, as the Rust loader did.
+pub fn load_words(path: str) -> Vec<u64> needs { std.sys.Fs } fails { Error } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        io => fail io_failed(io)
+    }
+    try { std.bytes.validate_utf8(bytes.view_of())? } catch {
+        std.Malformed { .. } => fail .Io { msg: UTF8_MESSAGE }
+    }
+    let words: Vec<u64> = Vec.with_capacity(8192)
+    let ranks: Vec<u32> = Vec.with_capacity(8192)
+    let len = bytes.len()
+    let i: u64 = 0
+    while i < len {
+        while i < len && is_ascii_ws(bytes[i]) {
+            i += 1
+        }
+        if i >= len {
+            break
+        }
+        let start = i
+        while i < len && !is_ascii_ws(bytes[i]) {
+            i += 1
+        }
+        let raw: [u8] = bytes.view_of()[start..i]
+        let word: str = try { std.text.from_utf8_slice(raw)? } catch {
+            std.Malformed { .. } => fail .Io { msg: UTF8_MESSAGE }
+        }
+        if raw.len() != WORD_LEN {
+            fail .BadLength { path: path.clone(), word }
+        }
+        let w = match try_encode_bytes(raw) {
+            .Some(v) => v
+            .None => fail .BadChar { path: path.clone(), word }
+        }
+        ranks.push(rank(w))
+        words.push(w)
+    }
+    if words.is_empty() {
+        fail .Empty { path: path.clone() }
+    }
+    ranks.sort()
+    for k in 1..ranks.len() {
+        if ranks[k] == ranks[k - 1] {
+            let dup = ranks[k]
+            for w in words.view_of() {
+                if rank(w) == dup {
+                    fail .Duplicate { path: path.clone(), word: decode(w) }
+                }
+            }
+            fail .Duplicate { path: path.clone(), word: decode(0) }
+        }
+    }
+    words
+}

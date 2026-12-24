@@ -1,0 +1,116 @@
+namespace wordle_solver
+
+pub const DEFAULT_ROOT: str = "salet"
+pub const DEFAULT_ROUNDS: u64 = 6
+
+/// Which statistic `WORDLE_STAT` fits the value function with.
+@derive(Copy, std.Eq)
+pub enum Stat {
+    Mean
+    Median
+    Min
+}
+
+pub fn Stat.parse(v: str) -> Option<Stat> {
+    match std.text.ascii_lower_str(v.trim()) {
+        "mean" => .Some(.Mean)
+        "median" => .Some(.Median)
+        "min" => .Some(.Min)
+        _ => .None
+    }
+}
+
+pub fn Stat.code(s: Stat) -> u64 {
+    match s {
+        .Mean => 0
+        .Median => 1
+        .Min => 2
+    }
+}
+
+/// Long-lived solver knobs (CLI flags win over env, env over defaults).
+pub struct Config {
+    pub root: Option<str>
+    pub rounds: u64
+    pub lambda: f64
+    pub green: bool
+    pub threads: u64
+    pub stat: Stat
+}
+
+pub fn Config.default() -> Config {
+    Config { root: .Some(DEFAULT_ROOT), rounds: DEFAULT_ROUNDS, lambda: 0.0, green: false, threads: 0, stat: .Min }
+}
+
+/// Rust `usize` parsing: optional `+`, then digits only, overflow fails.
+pub fn parse_usize(s: str) -> Option<u64> {
+    let len = s.len()
+    if len == 0 {
+        return .None
+    }
+    let start: u64 = if s.byte(0) == '+' { 1 } else { 0 }
+    if start >= len {
+        return .None
+    }
+    let n: u64 = 0
+    for i in start..len {
+        let c = s.byte(i)
+        if c < '0' || c > '9' {
+            return .None
+        }
+        let d = (c - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10 {
+            return .None
+        }
+        n = n * 10 + d
+    }
+    .Some(n)
+}
+
+/// `auto` (or empty) means no fixed root; anything else is kept lowercased.
+pub fn parse_root(v: str) -> Option<str> {
+    let lowered = std.text.ascii_lower_str(v.trim())
+    if lowered.is_empty() || lowered == "auto" {
+        .None
+    } else {
+        .Some(lowered)
+    }
+}
+
+pub fn Config.from_env() -> Config needs { std.sys.Env } {
+    let c = Config.default()
+    if std.sys.Env.var("WORDLE_ROOT") is .Some(v) {
+        c.root = parse_root(v)
+    }
+    if std.sys.Env.var("WORDLE_ROUNDS") is .Some(v) {
+        if parse_usize(v) is .Some(n) {
+            c.rounds = n
+        }
+    }
+    if std.sys.Env.var("WORDLE_LAMBDA") is .Some(v) {
+        c.lambda = try { std.num.parse_f64(v)? } catch { std.Malformed { .. } => c.lambda }
+    }
+    if std.sys.Env.var("WORDLE_GREEN") is .Some(v) {
+        c.green = v != "0"
+    }
+    if std.sys.Env.var("WORDLE_THREADS") is .Some(v) {
+        if parse_usize(v) is .Some(n) {
+            c.threads = if n < 1 { 1 } else { n }
+        }
+    }
+    if std.sys.Env.var("WORDLE_STAT") is .Some(v) {
+        if Stat.parse(v) is .Some(s) {
+            c.stat = s
+        }
+    }
+    c
+}
+
+/// Configured thread count, or the pool width when unset (0 = auto).
+pub fn Config.threads(c: Config) -> u64 needs { std.tasks.Tasks } {
+    if c.threads > 0 {
+        c.threads
+    } else {
+        threads_available()
+    }
+}

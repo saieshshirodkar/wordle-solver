@@ -1,0 +1,48 @@
+namespace wordle_solver
+
+/// Pack five `a`..`z` bytes little-endian; `None` on any other byte or length.
+@inline(always)
+pub fn try_encode_bytes(b: [u8]) -> Option<u64> {
+    if b.len() != WORD_LEN {
+        return .None
+    }
+    let w: u64 = 0
+    for i in 0..WORD_LEN {
+        let c = b[i]
+        if c < 'a' {
+            return .None
+        }
+        let l = c - 'a'
+        if l > 25 {
+            return .None
+        }
+        w |= l.to_u64() << (i * 8)
+    }
+    .Some(w)
+}
+
+/// Pack a five-letter lowercase word; `None` unless it is exactly that.
+@inline(always)
+pub fn try_encode(s: str) -> Option<u64> {
+    try_encode_bytes(s)
+}
+
+/// Unpack a word. Letters past `z` saturate like the Rust decoder: byte `97 + l`
+/// (saturating at 255) read as a Unicode scalar, so output always has five chars.
+pub fn decode(w: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(10)
+    for i in 0..WORD_LEN {
+        let l = ((w >> (i * 8)) & 255).to_u8()
+        let cp: u32 = 97 + l.to_u32()
+        if cp > 255 {
+            cp = 255
+        }
+        if cp < 128 {
+            out.push_byte(cp.to_u8())
+        } else {
+            out.push_byte((192 + (cp >> 6)).to_u8())
+            out.push_byte((128 + (cp & 63)).to_u8())
+        }
+    }
+    out.to_str() ?? ""
+}

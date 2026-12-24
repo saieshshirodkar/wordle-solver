@@ -1,0 +1,79 @@
+namespace wordle_solver
+
+test "config defaults pin root and rounds" {
+    let c = Config.default()
+    assert c.root == .Some(DEFAULT_ROOT)
+    assert c.rounds == DEFAULT_ROUNDS
+    assert c.lambda == 0.0
+    assert !c.green
+    assert c.threads == 0
+    assert c.stat == .Min
+}
+
+test "config parse_root canonicalizes" {
+    assert parse_root("auto") is .None
+    assert parse_root("AUTO") is .None
+    assert parse_root("") is .None
+    assert parse_root("  ") is .None
+    assert parse_root("trace") == .Some("trace")
+    assert parse_root(" raise ") == .Some("raise")
+    assert parse_root("SALET") == .Some("salet")
+}
+
+test "config stat parses by name" {
+    assert Stat.parse("mean") == .Some(.Mean)
+    assert Stat.parse("Median") == .Some(.Median)
+    assert Stat.parse(" min ") == .Some(.Min)
+    assert Stat.parse("nonsense") is .None
+}
+
+test "config parse_usize matches rust" {
+    assert parse_usize("0") == .Some(0)
+    assert parse_usize("42") == .Some(42)
+    assert parse_usize("+42") == .Some(42)
+    assert parse_usize("007") == .Some(7)
+    assert parse_usize("") is .None
+    assert parse_usize("+") is .None
+    assert parse_usize(" 42") is .None
+    assert parse_usize("42 ") is .None
+    assert parse_usize("-1") is .None
+    assert parse_usize("4x2") is .None
+    assert parse_usize("99999999999999999999999") is .None
+}
+
+test "config from_env reads the environment" {
+    provide { std.sys.Env.Test } {
+        let c = Config.from_env()
+        assert c.rounds == DEFAULT_ROUNDS
+        assert c.root == .Some(DEFAULT_ROOT)
+        std.sys.Env.Test.set("WORDLE_ROUNDS", "3")
+        std.sys.Env.Test.set("WORDLE_LAMBDA", "0.5")
+        std.sys.Env.Test.set("WORDLE_GREEN", "1")
+        std.sys.Env.Test.set("WORDLE_THREADS", "4")
+        std.sys.Env.Test.set("WORDLE_STAT", "median")
+        std.sys.Env.Test.set("WORDLE_ROOT", "raise")
+        let c2 = Config.from_env()
+        assert c2.rounds == 3
+        assert c2.lambda == 0.5
+        assert c2.green
+        assert c2.threads == 4
+        assert c2.stat == .Median
+        assert c2.root == .Some("raise")
+        std.sys.Env.Test.set("WORDLE_THREADS", "0")
+        std.sys.Env.Test.set("WORDLE_GREEN", "0")
+        std.sys.Env.Test.set("WORDLE_ROUNDS", "junk")
+        let c3 = Config.from_env()
+        assert c3.threads == 1
+        assert !c3.green
+        assert c3.rounds == DEFAULT_ROUNDS
+    }
+}
+
+test "config threads auto and explicit" {
+    provide { std.tasks.PoolTasks } {
+        let c = Config.default()
+        assert c.threads() >= 1
+        let explicit = Config { threads: 3, ..Config.default() }
+        assert explicit.threads() == 3
+    }
+}

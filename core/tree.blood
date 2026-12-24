@@ -1,0 +1,208 @@
+namespace wordle_solver
+
+/// Decision tree in flat columns. Node 0 is the root; `NONE` ends a lookup.
+pub struct Tree {
+    pub guess: Vec<u16>
+    pub offset: Vec<u32>
+    pub count: Vec<u8>
+    pub pattern: Vec<u8>
+    pub child: Vec<u16>
+    pub weight: Vec<u32>
+}
+
+pub const NONE: u16 = 65535
+
+pub fn Tree.new() -> Tree {
+    Tree { guess: [], offset: [], count: [], pattern: [], child: [], weight: [] }
+}
+
+/// Empty tree with the builder's headroom reserved, as in Rust `rebuild`.
+priv fn reserved_tree() -> Tree {
+    Tree {
+        guess: Vec.with_capacity(4096)
+        offset: Vec.with_capacity(4096)
+        count: Vec.with_capacity(4096)
+        pattern: Vec.with_capacity(16384)
+        child: Vec.with_capacity(16384)
+        weight: Vec.with_capacity(4096)
+    }
+}
+
+pub fn Tree.push_node(mut t: Tree, offset: u32, count: u8, guess: u16, weight: u32) -> u16 fails { Error } {
+    if t.guess.len() >= NONE.to_u64() {
+        fail .TooManyNodes { n: t.guess.len() + 1 }
+    }
+    let id = t.guess.len().to_u16()
+    t.guess.push(guess)
+    t.offset.push(offset)
+    t.count.push(count)
+    t.weight.push(weight)
+    id
+}
+
+@inline(always)
+pub fn Tree.lookup(t: Tree, node: u16, p: u8) -> u16 {
+    let at = node.to_u64()
+    let off = t.offset[at].to_u64()
+    let cnt = t.count[at].to_u64()
+    for i in 0..cnt {
+        if t.pattern[off + i] == p {
+            return t.child[off + i]
+        }
+    }
+    NONE
+}
+
+@inline(always)
+pub fn Tree.guess_at(t: Tree, n: u16) -> u16 {
+    t.guess[n.to_u64()]
+}
+
+@inline(always)
+pub fn Tree.terminal(t: Tree, n: u16) -> bool {
+    t.count[n.to_u64()] == 0
+}
+
+@inline(always)
+pub fn Tree.node_count(t: Tree) -> u64 {
+    t.guess.len()
+}
+
+@inline(always)
+pub fn Tree.edge_count(t: Tree) -> u64 {
+    t.pattern.len()
+}
+
+@inline(always)
+pub fn Tree.remaining_at(t: Tree, n: u16) -> u32 {
+    t.weight[n.to_u64()]
+}
+
+/// Exact modelled cost-to-go per node, leaves first (children follow parents).
+pub fn Tree.costs(t: Tree) -> Vec<f64> {
+    let n = t.guess.len()
+    let cost: Vec<f64> = Vec.filled(n, 0.0)
+    let i = n
+    while i > 0 {
+        i -= 1
+        if t.count[i] == 0 {
+            cost[i] = 1.0
+        } else {
+            let total = t.weight[i].to_f64()
+            let off = t.offset[i].to_u64()
+            let cnt = t.count[i].to_u64()
+            let acc = 0.0
+            for e in off..off + cnt {
+                let child = t.child[e].to_u64()
+                acc += t.weight[child].to_f64() / total * cost[child]
+            }
+            cost[i] = 1.0 + acc
+        }
+    }
+    cost
+}
+
+pub fn Tree.root_cost(t: Tree) -> f64 {
+    let c = t.costs()
+    c.get_cloned(0) ?? 0.0
+}
+
+/// Exact summed guesses over the subtree at `node` (its weight plus children).
+pub fn Tree.subtree_total(t: Tree, node: u16) -> u64 {
+    let at = node.to_u64()
+    if t.count[at] == 0 {
+        return t.remaining_at(node).to_u64()
+    }
+    let off = t.offset[at].to_u64()
+    let cnt = t.count[at].to_u64()
+    let total = t.remaining_at(node).to_u64()
+    for i in off..off + cnt {
+        total += t.subtree_total(t.child[i])
+    }
+    total
+}
+
+/// Structural check identical to the Rust validator (overflow-safe slices).
+pub fn Tree.validate(t: Tree) -> bool {
+    let nodes = t.guess.len()
+    if nodes == 0 || nodes > NONE.to_u64() {
+        return false
+    }
+    if nodes != t.offset.len() || nodes != t.count.len() || nodes != t.weight.len() {
+        return false
+    }
+    if t.pattern.len() != t.child.len() {
+        return false
+    }
+    let e = t.pattern.len()
+    let parents: Vec<u64> = Vec.filled(nodes, 0)
+    let seen: Vec<bool> = Vec.filled(243, false)
+    let dirty: Vec<u8> = []
+    for n in 0..nodes {
+        let off = t.offset[n].to_u64()
+        let cnt = t.count[n].to_u64()
+        if off + cnt > e {
+            return false
+        }
+        if cnt == 0 {
+            if t.weight[n] != 1 {
+                return false
+            }
+            continue
+        }
+        if t.weight[n] == 0 {
+            return false
+        }
+        dirty.clear()
+        let child_weight: u64 = 0
+        for i in off..off + cnt {
+            let p = t.pattern[i]
+            if p.to_u64() >= NUM_PATTERNS || seen[p.to_u64()] {
+                return false
+            }
+            seen[p.to_u64()] = true
+            dirty.push(p)
+            let child = t.child[i].to_u64()
+            if child >= nodes || child <= n {
+                return false
+            }
+            parents[child] += 1
+            child_weight += t.weight[child].to_u64()
+        }
+        for p in dirty.view_of() {
+            seen[p.to_u64()] = false
+        }
+        let weight = t.weight[n].to_u64()
+        if child_weight != weight && child_weight + 1 != weight {
+            return false
+        }
+    }
+    if parents[0] != 0 {
+        return false
+    }
+    for i in 1..nodes {
+        if parents[i] != 1 {
+            return false
+        }
+    }
+    let visited: Vec<bool> = Vec.filled(nodes, false)
+    let stack: Vec<u16> = []
+    stack.push(0)
+    visited[0] = true
+    let reached: u64 = 0
+    while (try stack.pop()).ok() is .Some(node) {
+        reached += 1
+        let at = node.to_u64()
+        let off = t.offset[at].to_u64()
+        let cnt = t.count[at].to_u64()
+        for i in off..off + cnt {
+            let child = t.child[i]
+            if !visited[child.to_u64()] {
+                visited[child.to_u64()] = true
+                stack.push(child)
+            }
+        }
+    }
+    reached == nodes
+}
+

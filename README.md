@@ -1,24 +1,23 @@
 # wordle-solver
 
-Solves Wordle optimally from a precomputed entropy decision tree.
+Solves Wordle optimally from a precomputed decision tree, written in Blood.
 
-The tree is built once (~0.3 s on 16 threads), then any game is answered by
-following indexed children, with no computation per guess.
+The tree is built once (~1.4 s on this machine), then any game is answered by
+following indexed children, with no computation per guess. The shipped
+`wordle-tree.bin` cache (built from the default lists and knobs) makes the
+first run instant; delete it or pass `--no-cache` to rebuild.
 
 ## Build
 
 ```bash
-cargo build --release
+blood build --lto full wordle_solver.main -o wordle-solver
+blood build wordle_solver.genlist.main -o genlist
 ```
 
-The linker is pinned to mold in `.cargo/config.toml`, which needs `mold` on
-PATH (`pacman -S mold`). The same file turns on `target-cpu=native`; drop it
-for portable binaries.
-
-Run from the project root:
+Needs Clang 16+ and `blood` on PATH. Run from the project root:
 
 ```bash
-./target/release/wordle-solver
+./wordle-solver
 ```
 
 ## How to use
@@ -32,13 +31,13 @@ answers:   2315
 probes:    10657
 first:     salet
 
-distribution: 2:81 3:1226 4:950 5:55 6:3
+distribution: 2:96 3:1203 4:961 5:55
 
 results
-  average:  3.4268
-  stddev:   0.6082
-  worst:    6
-  sum:      7933  solve all: 0.834 ms
+  average:  3.4212
+  stddev:   0.6118
+  worst:    5
+  sum:      7920  solve all: 0.300 ms
 ```
 
 ### Interactive mode
@@ -46,9 +45,9 @@ results
 After the benchmark output, type 5-char feedback (g=green, y=yellow, b=gray):
 
 ```
-  guess: trace
-  feedback: bbgbg
-  guess: crimp
+  guess: salet
+  feedback: bbgyg
+  guess: crane
 ```
 
 ### CLI mode (one-shot)
@@ -56,8 +55,7 @@ After the benchmark output, type 5-char feedback (g=green, y=yellow, b=gray):
 Pass feedback for the first guess to get the next one:
 
 ```bash
-./target/release/wordle-solver bbbyb
-muils
+./wordle-solver bbbyb
 ```
 
 ### Options
@@ -83,9 +81,7 @@ over the environment.
 
 `WORDLE_STAT` picks the statistic used to fit the value function from the
 previous tree: `mean`, `median` or `min` (the default). The tree keeps the
-cheapest observed cost-to-go for each remaining-answer count, which measures
-best; the mean over every node of that width is biased by the subsets the
-tree happens to keep and measures 3.4302 with the same opener.
+cheapest observed cost-to-go for each remaining-answer count.
 
 ## How it works
 
@@ -93,71 +89,77 @@ A greedy pass builds the tree by Shannon entropy: at each node, try every
 candidate word and keep the one whose feedback splits the remaining answers
 most evenly.
 
-That alone averages 3.4328. The solver then runs policy iteration: measure the
-exact cost-to-go at every node, fit a value function from those measurements,
-rebuild against it, repeat. Round 2 reaches 3.4268 and the climb stops there.
+The solver then runs policy iteration: measure the exact cost-to-go at every
+node, fit a value function from those measurements keyed on the
+remaining-answer count, rebuild against it, and keep the best tree seen.
 
-The first guess is pinned to `salet` rather than picked by entropy. The
-entropy-optimal opener is not the guess-optimal one: `soare` splits the answer
-list best in bits (5.886 against 5.835 for `salet`) yet the tree below it
-ends up worse, because the greedy pass fragments the larger buckets.
-`salet` measures 3.4268 against 3.4346 for the entropy pick `--root auto`
-selects, and `--root WORD` pins any other word.
+Finally, a lookahead pass rebuilds once more scoring depth-1 candidates by
+the exact cost of the subtree each one actually builds (shortlist of 8 by
+the fitted score), which is what closes the remaining gap: 3.4268 from
+policy iteration alone, 3.4212 (7920 total, worst case 5) with lookahead,
+matching the published optimum for these lists.
 
-Probes are only considered while at least four answers remain. Below that the
-node scores its own remaining answers directly, which is both exact and much
-cheaper.
+The first guess is pinned to `salet`: the entropy-optimal opener splits the
+answer list best in bits, yet the tree below it ends up worse, because the
+greedy pass fragments the larger buckets.
 
-The known optimum for the 2315-word answer list is around 3.42, so this is
-close but not there yet. The remaining gap needs a lookahead that scores each
-candidate by the exact cost-to-go of the subsets it produces, not by a
-value function keyed on the subset size.
+Probes are only considered while at least four answers remain. Below that
+the node scores its own remaining answers directly, which is both exact and
+much cheaper.
 
 ## Stats
 
-Measured on a 16-thread laptop with `cargo build --release`. The wall time
-assumes an otherwise idle machine; the CPU time is what the build actually
-costs.
+Measured on the development laptop (16 threads) with a `--lto full` Blood build:
 
 | Metric | With probes | Answers only |
 |---|---|---|
-| Tree build | ~0.3 s wall, ~4 s CPU | ~0.25 s wall, ~1 s CPU |
-| Tree nodes | 2441 | 2447 |
-| Average guesses | 3.4268 | 3.4492 |
-| Worst case | 6 | 6 |
-| Peak memory | 34 MB | 9.8 MB |
-| Solve all 2315 games | 0.8 ms | 0.8 ms |
+| Tree build | ~1.5 s wall | ~0.6 s wall |
+| Tree nodes | 2415 | 2424 |
+| Average guesses | 3.4212 | 3.4449 |
+| Worst case | 5 | 6 |
+| Solve all 2315 games | ~0.6 ms | ~0.7 ms |
 | Cache load | ~1 ms | ~1 ms |
+| Peak memory (build) | ≤32 MiB | ≤32 MiB |
 
-The tree is cached to `wordle-tree.bin` (34 KB) on first run. The cache key
-covers both word lists and every build knob, so editing a word list, changing
-the root word or changing the round count rebuilds automatically instead of
-serving a stale tree.
+The tree is cached to `wordle-tree.bin` on first run (a copy is shipped).
+The cache key covers both word lists and every build knob, so editing a
+word list, changing the root word or changing the round count rebuilds
+automatically instead of serving a stale tree. The cache format is the
+same v7 layout the Rust solver used.
 
 ## Tests
 
 ```bash
-cargo test --release
+blood test --release
 ```
 
-201 integration tests plus 4 unit tests, ~8 s. Coverage mirrors the source
-layout, one test module per source module.
+70 tests, mirroring the module layout (`tests/*_tests.blood`).
+
 ## Data
 
-- `data/answers.txt` — 2315 possible answers
-- `data/guesses.txt` — 10657 additional valid guesses
+- `data/answers.txt` — 2315 possible answers (official original list)
+- `data/guesses.txt` — 10657 additional valid guesses (12972 total)
 
-`src/bin/genlist.rs` builds a list from any number of dictionaries:
+Newer NYT lists (2309 answers, 14855 guesses) work unchanged via
+`--list`/`--allowed`; the optimum on those lists is a different number.
+
+`genlist` builds a list from any number of dictionaries:
 
 ```bash
-cargo run --release --bin genlist -- /usr/share/dict/words data/guesses.txt
+./genlist /usr/share/dict/words data/guesses.txt
 ```
 
 ## Implementation notes
 
-No dependencies, and `unsafe` is forbidden at the crate level.
+No dependencies beyond the Blood standard library, and no `unsafe` (Blood
+has none). The build keeps a precomputed pattern matrix, one byte per
+(guess, answer) pair, laid out answer-major so that a scan reads contiguous
+rows. Scans run on Blood's structured task pool (`std.tasks.PoolTasks`),
+chunked exactly so results do not depend on the thread count; small nodes
+run inline.
 
-The build keeps a precomputed pattern matrix, one byte per (guess, answer)
-pair, laid out answer-major so that a scan reads contiguous rows. Nodes with
-few remaining answers skip the matrix entirely and score their own candidates.
-Scans run on a persistent worker pool; small nodes run inline.
+Layout: `app/` holds the entry points and I/O modules (`main`, `genlist`,
+`cli`, `config`, `cache`), `core/` holds the pure logic (`types`, `error`,
+`encode`, `fmt`, `pattern`, `scoring`, `tree`, `wordlist`, `solver`),
+`builder/` holds the tree builder (`builder`, `candidate`, `partition`,
+`scan`, `value`), and `tests/` holds the test suite.

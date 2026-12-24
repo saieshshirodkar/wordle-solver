@@ -1,0 +1,135 @@
+namespace wordle_solver
+
+priv fn leaf_tree() -> Tree fails { Error } {
+    let t = Tree.new()
+    let _ = t.push_node(0, 0, 0, 1)?
+    t
+}
+
+priv fn two_node_tree() -> Tree fails { Error } {
+    let t = Tree.new()
+    let root = t.push_node(0, 1, 0, 2)?
+    let child = t.push_node(1, 0, 1, 1)?
+    assert root == 0
+    t.pattern.push(207)
+    t.child.push(child)
+    t
+}
+
+test "tree empty and push node ids" {
+    let t = Tree.new()
+    assert t.node_count() == 0
+    assert t.edge_count() == 0
+    assert t.root_cost() == 0.0
+    assert !t.validate()
+    let m = Tree.new()
+    assert m.push_node(0, 0, 5, 1)? == 0
+    assert m.push_node(1, 0, 6, 1)? == 1
+    assert m.push_node(2, 0, 7, 1)? == 2
+    assert m.node_count() == 3
+}
+
+test "tree push node rejects the none sentinel" {
+    let t = Tree.new()
+    for _ in 0..65535 {
+        let _ = t.push_node(0, 0, 0, 1)?
+    }
+    assert t.node_count() == 65535
+    let msg = try { t.push_node(0, 0, 0, 1)?; "" } catch { e => message(e) }
+    assert msg == "too many tree nodes (65536)"
+    assert t.node_count() == 65535
+}
+
+test "tree leaf and two node costs and lookup" {
+    let leaf = leaf_tree()?
+    assert leaf.terminal(0)
+    assert leaf.guess_at(0) == 0
+    assert leaf.remaining_at(0) == 1
+    assert leaf.root_cost() == 1.0
+    assert leaf.costs() == [1.0]
+    assert leaf.validate()
+    let t = two_node_tree()?
+    assert !t.terminal(0)
+    assert t.terminal(1)
+    assert t.node_count() == 2
+    assert t.edge_count() == 1
+    assert (t.root_cost() - 1.5).abs() < 1e-12
+    assert t.validate()
+    assert t.lookup(0, 207) == 1
+    assert t.lookup(0, 208) == NONE
+    assert t.lookup(0, 0) == NONE
+    assert t.lookup(1, 207) == NONE
+}
+
+test "tree validate rejects corrupt shapes" {
+    let a = two_node_tree()?
+    a.offset.push(0)
+    assert !a.validate()
+    let b = two_node_tree()?
+    b.pattern.push(9)
+    assert !b.validate()
+    let c = two_node_tree()?
+    c.offset[0] = 99
+    assert !c.validate()
+    let d = two_node_tree()?
+    d.weight[1] = 4
+    assert !d.validate()
+    let e = two_node_tree()?
+    e.child[0] = 0
+    assert !e.validate()
+    let f = two_node_tree()?
+    f.pattern[0] = 243
+    assert !f.validate()
+    let g = two_node_tree()?
+    g.weight[0] = 99
+    assert !g.validate()
+    let h = two_node_tree()?
+    h.offset[0] = std.u32.MAX
+    assert !h.validate()
+    let orphan = two_node_tree()?
+    let _ = orphan.push_node(1, 0, 2, 1)?
+    assert !orphan.validate()
+}
+
+test "tree validate rejects duplicate shared and heavy children" {
+    let dup = Tree.new()
+    let _ = dup.push_node(0, 2, 0, 3)?
+    let _ = dup.push_node(2, 0, 1, 1)?
+    let _ = dup.push_node(2, 0, 2, 1)?
+    dup.pattern.push(7)
+    dup.pattern.push(7)
+    dup.child.push(1)
+    dup.child.push(2)
+    assert !dup.validate()
+    let heavy = Tree.new()
+    let _ = heavy.push_node(0, 1, 0, 2)?
+    let _ = heavy.push_node(1, 1, 1, 5)?
+    let _ = heavy.push_node(2, 0, 2, 1)?
+    heavy.pattern.push(7)
+    heavy.pattern.push(8)
+    heavy.child.push(1)
+    heavy.child.push(2)
+    assert !heavy.validate()
+    let shared = Tree.new()
+    let _ = shared.push_node(0, 2, 0, 2)?
+    let _ = shared.push_node(2, 0, 1, 1)?
+    shared.pattern.push(7)
+    shared.pattern.push(8)
+    shared.child.push(1)
+    shared.child.push(1)
+    assert !shared.validate()
+}
+
+test "tree validate accepts a maximal chain" {
+    let t = Tree.new()
+    for i in 0..65535 {
+        let cnt: u8 = if i + 1 < 65535 { 1 } else { 0 }
+        let _ = t.push_node(i.to_u32(), cnt, 0, 1)?
+    }
+    for i in 0..65534 {
+        t.pattern.push(7)
+        t.child.push((i + 1).to_u16())
+    }
+    assert t.node_count() == 65535
+    assert t.validate()
+}

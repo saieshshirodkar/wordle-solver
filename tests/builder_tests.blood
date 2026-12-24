@@ -1,0 +1,240 @@
+namespace wordle_solver
+
+priv fn builder_error_message(move words: Vec<u64>, move probes: Vec<u64>) -> str {
+    try { Builder.new(move words, move probes)?; "" } catch { e => message(e) }
+}
+
+priv fn build_greedy_with(config: Config) -> Builder needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let b = Builder.with_config(fixture_answers()?, fixture_probes()?, config.clone())?
+    b.build()?
+    b
+}
+
+priv fn walk_all(t: Tree, guesses: [u64], answers: [u64]) -> Vec<i32> {
+    let counts = secrets(answers)
+    let s = Secrets.new(answers, counts.view_of())
+    let out: Vec<i32> = []
+    for i in 0..answers.len() {
+        out.push(walk(t, guesses, s, i))
+    }
+    out
+}
+
+test "builder validation errors" {
+    assert builder_error_message([], []).contains("no words")
+    assert builder_error_message(Vec.filled(65536, 0), []) == "too many answers (65536)"
+    assert builder_error_message(Vec.filled(2, 0), Vec.filled(65535, 0)) == "guess list too long for u16 indices (65537)"
+    assert builder_error_message(vec_of_words(["soare", "soare"]), []) == "answers: duplicate word 'soare'"
+    assert builder_error_message(vec_of_words(["soare"]), vec_of_words(["crane", "crane"])) == "probes: duplicate word 'crane'"
+    assert builder_error_message(vec_of_words(["soare"]), vec_of_words(["soare"])) == "probes/answers: duplicate word 'soare'"
+    let many: Vec<u64> = []
+    for n in 0..65535 {
+        let m = n
+        let w: u64 = 0
+        for i in 0..5 {
+            w |= (m % 26) << (i * 8)
+            m /= 26
+        }
+        many.push(w)
+    }
+    let accepted = try Builder.new(move many, [])
+    assert accepted.is_ok()
+}
+
+test "builder small trees forced roots and candidates" {
+    provide { std.tasks.PoolTasks } {
+        assert threads_available() >= 1
+        let one = enc_word("soare")
+        let auto = Builder.with_config(vec_of_words(["soare"]), [], auto_config())?
+        auto.build()?
+        assert auto.tree.guess.len() == 0 || auto.tree.node_count() == 1
+        assert auto.tree.validate()
+        assert auto.tree.terminal(0)
+        let one_words: Vec<u64> = [one]
+        let one_counts = secrets(one_words.view_of())
+        assert walk(auto.tree, auto.guesses.view_of(), Secrets.new(one_words.view_of(), one_counts.view_of()), 0) == 1
+        let two = Builder.with_config(vec_of_words(["soare", "crane"]), [], auto_config())?
+        two.build()?
+        assert two.tree.validate()
+        assert two.tree.node_count() == 2
+        assert two.tree.remaining_at(0) == 2
+        assert two.tree.count[0] == 1
+        assert two.tree.pattern.len() == 1
+        assert two.tree.pattern[0] != ALL_GREEN
+        let two_counts = secrets(vec_of_words(["soare", "crane"]).view_of())
+        let two_guesses = two.guesses.clone()
+        let two_secrets = Secrets.new(vec_of_words(["soare", "crane"]).view_of(), two_counts.view_of())
+        assert walk(two.tree, two_guesses.view_of(), two_secrets, 0) <= 2
+        assert walk(two.tree, two_guesses.view_of(), two_secrets, 1) <= 2
+        let forced_single = Builder.with_config(vec_of_words(["soare"]), vec_of_words(["crane"]), Config { root: .Some("crane"), ..Config.default() })?
+        forced_single.build()?
+        assert forced_single.tree.validate()
+        assert decode(forced_single.guesses[forced_single.tree.guess_at(0).to_u64()]) == "crane"
+        let forced_two = Builder.with_config(vec_of_words(["soare", "crane"]), vec_of_words(["raise"]), Config { root: .Some("raise"), ..Config.default() })?
+        forced_two.build()?
+        assert forced_two.tree.validate()
+        assert decode(forced_two.guesses[forced_two.tree.guess_at(0).to_u64()]) == "raise"
+        let unknown = Builder.with_config(vec_of_words(["soare"]), [], Config { root: .Some("zzzzz"), ..Config.default() })?
+        let unknown_msg = try { unknown.build()?; "" } catch { e => message(e) }
+        assert unknown_msg == "'zzzzz' is not a word in the guess list"
+        let unknown2 = Builder.with_config(vec_of_words(["soare"]), [], Config { root: .Some("zzzzz"), ..Config.default() })?
+        let unknown2_msg = try { unknown2.optimize(1)?; "" } catch { e => message(e) }
+        assert unknown2_msg == "'zzzzz' is not a word in the guess list"
+        let small = Builder.with_config(vec_of_words(["soare", "crane"]), [], auto_config())?
+        small.build()?
+        let before = small.tree.guess.clone()
+        let history = small.optimize(0)?
+        assert history.len() == 1
+        assert small.tree.guess == before
+        let pool = Builder.with_config(vec_of_words(["soare"]), vec_of_words(["crane"]), auto_config())?
+        assert pool.guesses.contains(enc_word("crane"))
+        assert pool.guesses.contains(enc_word("soare"))
+        let (parts_tree, parts_guesses) = Builder.into_parts(move pool)
+        assert parts_tree.node_count() == 0
+        assert parts_guesses.len() == 2
+    }
+}
+
+test "builder candidate ordering" {
+    let isolated = Candidate { selection: 1.0, max_bucket: 1, nonzero: 5, index: 3, is_answer: true }
+    assert isolated.perfect()
+    assert !Candidate { is_answer: false, ..isolated }.perfect()
+    assert !Candidate { max_bucket: 2, ..isolated }.perfect()
+    assert !Candidate.default().perfect()
+    let d = Candidate.default()
+    assert d.index == NO_INDEX
+    assert d.max_bucket == 0
+    assert d.nonzero == 0
+    assert !d.is_answer
+    assert std.f64.is_infinite(d.selection)
+    let good = Candidate { selection: 99.0, max_bucket: 99, nonzero: 0, index: 0, is_answer: false }
+    assert candidate_better(good, d)
+    assert !candidate_better(d, good)
+    assert !candidate_better(d, d)
+    let base = Candidate { selection: 10.0, max_bucket: 5, nonzero: 3, index: 0, is_answer: false }
+    assert !candidate_better(base, base)
+    assert candidate_better(Candidate { selection: 9.0, ..base }, base)
+    assert !candidate_better(base, Candidate { selection: 9.0, ..base })
+    assert !candidate_better(Candidate { selection: 11.0, ..base }, base)
+    assert candidate_better(Candidate { is_answer: true, ..base }, base)
+    assert candidate_better(Candidate { max_bucket: 4, ..base }, base)
+    assert candidate_better(Candidate { nonzero: 4, ..base }, base)
+    assert candidate_better(base, Candidate { index: 1, ..base })
+    let perfect = Candidate { selection: 1e9, max_bucket: 1, nonzero: 200, index: 50, is_answer: true }
+    let cheap = Candidate { selection: 0.0, max_bucket: 900, nonzero: 2, index: 1, is_answer: false }
+    assert candidate_better(perfect, cheap)
+    assert !candidate_better(cheap, perfect)
+    let a = Candidate { selection: 100.0, max_bucket: 5, nonzero: 3, index: 4, is_answer: false }
+    let b = Candidate { selection: 100.0 + 1e-15, max_bucket: 5, nonzero: 3, index: 9, is_answer: false }
+    assert candidate_better(a, b)
+    assert !candidate_better(b, a)
+}
+
+test "builder full greedy tree" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let answers = fixture_answers()?
+        let probes = fixture_probes()?
+        assert answers.len() == 2315
+        assert probes.len() == 10657
+        let b = Builder.new(answers.clone(), probes.clone())?
+        b.build()?
+        assert b.tree.validate()
+        assert b.tree.node_count() == 2440
+        assert decode(b.guesses[b.tree.guess_at(0).to_u64()]) == "salet"
+        for n in 0..b.tree.node_count() {
+            if b.tree.count[n] == 0 {
+                assert b.tree.guess[n].to_u64() >= probes.len()
+            }
+        }
+        let walks = walk_all(b.tree, b.guesses.view_of(), answers.view_of())
+        let total: i64 = 0
+        let worst: i32 = 0
+        for g in walks.view_of() {
+            assert g >= 1 && g <= 6
+            total += g.to_i64()
+            worst = std.num.max(worst, g)
+        }
+        assert total == 7947
+        assert worst == 6
+        assert (b.expected_guesses() * 2315.0 - 7947.0).abs() < 1e-6
+        assert (b.expected_guesses() - b.tree.root_cost()).abs() < 1e-12
+        let b2 = Builder.new(answers.clone(), probes.clone())?
+        b2.build()?
+        assert b2.tree.guess == b.tree.guess
+        assert b2.tree.pattern == b.tree.pattern
+        assert b2.tree.child == b.tree.child
+        assert b2.tree.weight == b.tree.weight
+        assert b2.tree.offset == b.tree.offset
+    }
+}
+
+test "builder optimizer reaches 7920" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let b = build_greedy_with(Config.default())?
+        let before = b.expected_guesses()
+        let history = b.optimize(6)?
+        assert history.len() >= 3
+        assert history[0] == before
+        for v in history.view_of() {
+            assert std.f64.is_finite(v) && v >= 1.0
+        }
+        assert b.tree.validate()
+        assert b.tree.node_count() == 2415
+        let answers = fixture_answers()?
+        let walks = walk_all(b.tree, b.guesses.view_of(), answers.view_of())
+        let total: i64 = 0
+        let hist: Vec<u64> = Vec.filled(8, 0)
+        for g in walks.view_of() {
+            assert g >= 1
+            total += g.to_i64()
+            hist[g.to_u64()] += 1
+        }
+        assert total == 7920
+        assert hist[6] == 0 && hist[7] == 0
+        assert hist[2] == 96 && hist[3] == 1203 && hist[4] == 961 && hist[5] == 55
+        assert (b.expected_guesses() * 2315.0 - 7920.0).abs() < 1e-6
+        assert (b.expected_guesses() - 3.4212).abs() < 0.0001
+    }
+}
+
+test "builder thread count roots lambda green answers-only reversed" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let one = build_greedy_with(Config { threads: 1, ..Config.default() })?
+        let many = build_greedy_with(Config { threads: 8, ..Config.default() })?
+        assert one.tree.guess == many.tree.guess
+        assert one.tree.pattern == many.tree.pattern
+        assert one.tree.child == many.tree.child
+        let raised = build_greedy_with(Config { root: .Some("raise"), ..Config.default() })?
+        assert decode(raised.guesses[raised.tree.guess_at(0).to_u64()]) == "raise"
+        let raised_canon = build_greedy_with(Config { root: .Some(" RAISE "), ..Config.default() })?
+        assert raised_canon.tree.guess == raised.tree.guess
+        let slated = build_greedy_with(Config { root: .Some("slate"), ..Config.default() })?
+        assert slated.tree.guess != raised.tree.guess
+        let auto = build_greedy_with(auto_config())?
+        assert decode(auto.guesses[auto.tree.guess_at(0).to_u64()]) != "raise"
+        let bent = build_greedy_with(Config { lambda: 1.0, ..Config.default() })?
+        assert bent.tree.validate()
+        let green = build_greedy_with(Config { green: true, ..Config.default() })?
+        assert green.tree.validate()
+        let answers = fixture_answers()?
+        assert MAX_DEPTH > MAX_GUESSES.to_u32()
+        let only = Builder.with_config(answers.clone(), [], auto_config())?
+        only.build()?
+        assert only.tree.validate()
+        assert only.guesses.len() == 2315
+        let only_walks = walk_all(only.tree, only.guesses.view_of(), answers.view_of())
+        for g in only_walks.view_of() {
+            assert g >= 1 && g <= MAX_GUESSES + 2
+        }
+        let reversed_answers: Vec<u64> = []
+        let ri = answers.len()
+        while ri > 0 {
+            ri -= 1
+            reversed_answers.push(answers[ri])
+        }
+        let flipped = Builder.with_config(move reversed_answers, [], auto_config())?
+        flipped.build()?
+        assert flipped.tree.validate()
+        assert (only.expected_guesses() - flipped.expected_guesses()).abs() < 0.05
+    }
+}

@@ -1,0 +1,99 @@
+namespace wordle_solver
+
+/// Per-bucket-size cost table: `lut[c]` scores a feedback bucket of `c` answers.
+pub struct ScoreTable {
+    priv lut: Vec<f64>
+    priv singleton_cost: f64
+}
+
+pub fn ScoreTable.entropy(max_count: u64) -> ScoreTable {
+    ScoreTable.green_aware(max_count, 0.0, false)
+}
+
+pub fn ScoreTable.green_aware(max_count: u64, lambda: f64, on: bool) -> ScoreTable {
+    let lut: Vec<f64> = Vec.with_capacity(max_count + 1)
+    lut.push(0.0)
+    for c in 1..=max_count {
+        let f = c.to_f64()
+        lut.push(f * std.f64.log2(f) + lambda * f * f)
+    }
+    ScoreTable { lut: move lut, singleton_cost: if on { 1.0 } else { 0.0 } }
+}
+
+pub fn ScoreTable.from_lut(move lut: Vec<f64>, singleton_cost: f64) -> ScoreTable {
+    ScoreTable { lut: move lut, singleton_cost }
+}
+
+@inline(always)
+pub fn ScoreTable.bucket(t: ScoreTable, c: u64) -> f64 {
+    t.lut[c]
+}
+
+@inline(always)
+pub fn ScoreTable.singleton_penalty(t: ScoreTable) -> f64 {
+    t.singleton_cost
+}
+
+/// Occupied-bucket tracker: tallies patterns in first-seen order so scoring
+/// sums buckets in exactly the order the Rust histogram did.
+pub struct Histogram {
+    priv counts: [u16; 243]
+    priv dirty: [u8; 243]
+    priv dirty_len: u32
+    priv max_bucket: u16
+}
+
+pub fn Histogram.new() -> Histogram {
+    Histogram { counts: [0; 243], dirty: [0; 243], dirty_len: 0, max_bucket: 0 }
+}
+
+pub fn Histogram.default() -> Histogram {
+    Histogram.new()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Histogram.add(mut h: Histogram, p: u8) {
+    let at = p.to_u64()
+    h.counts[at] += 1
+    let c = h.counts[at]
+    if c == 1 {
+        h.dirty[h.dirty_len.to_u64()] = p
+        h.dirty_len += 1
+    }
+    if c > h.max_bucket {
+        h.max_bucket = c
+    }
+}
+
+@inline(always)
+pub fn Histogram.reset(mut h: Histogram) {
+    for i in 0..h.dirty_len.to_u64() {
+        h.counts[h.dirty[i].to_u64()] = 0
+    }
+    h.dirty_len = 0
+    h.max_bucket = 0
+}
+
+pub fn Histogram.score(h: Histogram, table: ScoreTable) -> f64 {
+    let s = 0.0
+    for i in 0..h.dirty_len.to_u64() {
+        let p = h.dirty[i]
+        let c = h.counts[p.to_u64()]
+        s += table.bucket(c.to_u64())
+        if c == 1 && p.to_u64() != ALL_GREEN.to_u64() {
+            s += table.singleton_cost
+        }
+    }
+    s
+}
+
+@inline(always)
+pub fn Histogram.nonzero(h: Histogram) -> u16 {
+    if h.dirty_len > 65535 { 65535 } else { h.dirty_len.to_u16() }
+}
+
+@inline(always)
+pub fn Histogram.max_bucket(h: Histogram) -> u16 {
+    h.max_bucket
+}

@@ -1,0 +1,251 @@
+namespace wordle_solver
+
+pub const USAGE: str = "usage: wordle-solver [--list PATH] [--allowed PATH] [--cache PATH]\n                     [--root WORD] [--rounds N] [--no-cache] [--no-bench]\n                     [--answers-only] [FEEDBACK]\n\n  --list PATH      answer list (default data/answers.txt)\n  --allowed PATH   extra guess list (default data/guesses.txt)\n  --cache PATH     tree cache file (default wordle-tree.bin)\n  --root WORD      fixed first guess, or auto for the entropy pick\n  --rounds N       optimizer rounds (default 6)\n  --no-cache       ignore any cached tree\n  --no-bench       skip the benchmark\n  --answers-only   ignore the extra guess list\n  FEEDBACK         5 chars of g/y/b for the first guess, prints the next one\n"
+
+/// Parsed command line. `root`/`rounds` stay raw until `main` resolves them.
+pub struct Opt {
+    pub list: str
+    pub allowed: str
+    pub cache: str
+    pub root: Option<str>
+    pub rounds: Option<u64>
+    pub benchmark: bool
+    pub no_cache: bool
+    pub help: bool
+    pub answers_only: bool
+    pub feedback: str
+}
+
+pub fn Opt.default() -> Opt {
+    Opt {
+        list: "data/answers.txt"
+        allowed: "data/guesses.txt"
+        cache: "wordle-tree.bin"
+        root: .None
+        rounds: .None
+        benchmark: true
+        no_cache: false
+        help: false
+        answers_only: false
+        feedback: ""
+    }
+}
+
+priv fn next_value(args: [str], mut i: u64, name: str) -> Result<str, str> {
+    if i >= args.len() {
+        return .Err("option $name needs a value")
+    }
+    let v = args[i]
+    i += 1
+    .Ok(v.clone())
+}
+
+/// Parse argv (without the program name). Unknown options are rejected.
+pub fn parse(args: [str]) -> Result<Opt, str> {
+    let opt = Opt.default()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        match a {
+            "--no-bench" => opt.benchmark = false
+            "--no-cache" => opt.no_cache = true
+            "--answers-only" => opt.answers_only = true
+            "-h" | "--help" => opt.help = true
+            "--rounds" => {
+                let raw = match next_value(args, mut i, "--rounds") {
+                    .Ok(v) => v
+                    .Err(e) => return .Err(e)
+                }
+                match parse_usize(raw) {
+                    .Some(n) => opt.rounds = .Some(n)
+                    .None => return .Err("option --rounds wants a number, got '$raw'")
+                }
+            }
+            "--cache" => {
+                match next_value(args, mut i, "--cache") {
+                    .Ok(v) => opt.cache = v
+                    .Err(e) => return .Err(e)
+                }
+            }
+            "--list" => {
+                match next_value(args, mut i, "--list") {
+                    .Ok(v) => opt.list = v
+                    .Err(e) => return .Err(e)
+                }
+            }
+            "--allowed" => {
+                match next_value(args, mut i, "--allowed") {
+                    .Ok(v) => opt.allowed = v
+                    .Err(e) => return .Err(e)
+                }
+            }
+            "--root" => {
+                match next_value(args, mut i, "--root") {
+                    .Ok(v) => opt.root = .Some(v)
+                    .Err(e) => return .Err(e)
+                }
+            }
+            _ => {
+                if a.starts_with("-") {
+                    return .Err("unknown option '$a'")
+                }
+                if !opt.feedback.is_empty() {
+                    return .Err("only one feedback string is accepted")
+                }
+                opt.feedback.push(a)
+            }
+        }
+    }
+    if !opt.feedback.is_empty() {
+        if parse_feedback(opt.feedback) is .None {
+            return .Err("feedback must be exactly 5 characters of g, y or b")
+        }
+        opt.benchmark = false
+    }
+    .Ok(opt)
+}
+
+priv fn emit(s: str) -> () needs { std.sys.Stdio } fails { Error } {
+    try { std.sys.Stdio.write_out(s)? } catch {
+        io => fail io_failed(io)
+    }
+}
+
+/// Benchmark report block, exactly as the Rust `report` laid it out.
+pub fn report(b: Bench, n: u64, secs: f64) -> () needs { std.sys.Stdio } fails { Error } {
+    let hist: Vec<u64> = Vec.filled(17, 0)
+    for c in b.counts.view_of() {
+        if c >= 0 && c < 17 {
+            hist[c.to_u64()] += 1
+        }
+    }
+    let out = ""
+    out.push("\ndistribution:")
+    for i in 1..17 {
+        if hist[i] > 0 {
+            out.push(" $i:${hist[i]}")
+        }
+    }
+    out.push("\n")
+    let avg4: i64 = if b.failed == 0 {
+        let d: i64 = if n == 0 || n > 9223372036854775807 { 1 } else { n.to_i64() }
+        let dd = if d < 1 { 1 } else { d }
+        (b.total * 10000 + dd / 2) / dd
+    } else {
+        scaled(b.avg, 10000.0)
+    }
+    out.push("\nresults\n  average:  ${fixed(avg4, 4)}\n  stddev:   ${fixed(scaled(b.stddev, 10000.0), 4)}\n  worst:    ${b.worst}\n  sum:      ${b.total}")
+    out.push("  solve all: ${fixed(scaled(secs, 1000000.0), 3)} ms\n")
+    if b.failed > 0 {
+        out.push("  unsolved: ${b.failed} (walk failed)\n")
+    }
+    emit(out)?
+}
+
+/// One-shot mode: the guess after `fb` against the root, or the root itself.
+pub fn answer_feedback(fb: str, tree: Tree, guesses: [u64]) -> () needs { std.sys.Stdio } fails { Error } {
+    let pat = match parse_feedback(fb) {
+        .Some(p) => p
+        .None => fail .BadFeedback { text: fb.clone() }
+    }
+    if pat == ALL_GREEN {
+        emit("${decode(guesses[tree.guess_at(0).to_u64()])}\n")?
+        return
+    }
+    let next = tree.lookup(0, pat)
+    if next == NONE {
+        fail .NoMatch
+    }
+    emit("${decode(guesses[tree.guess_at(next).to_u64()])}\n")?
+}
+
+/// Incremental stdin line reader: reads a chunk only when no line is buffered.
+priv struct LineReader {
+    priv buf: std.bytes.Bytes
+    priv pos: u64
+    priv eof: bool
+}
+
+priv fn new_line_reader() -> LineReader {
+    LineReader { buf: std.bytes.Bytes.new(), pos: 0, eof: false }
+}
+
+priv fn read_more(mut r: LineReader) -> () needs { std.sys.Stdio } fails { Error } {
+    if r.pos > 0 {
+        r.buf.consume(r.pos)
+        r.pos = 0
+    }
+    let n = try { std.sys.Stdio.read_in(mut r.buf)? } catch {
+        io => fail io_failed(io)
+    }
+    if n == 0 {
+        r.eof = true
+    }
+}
+
+priv fn buffered_line(mut r: LineReader) -> Option<str> needs { std.sys.Stdio } fails { Error } {
+    while r.pos < r.buf.len() || !r.eof {
+        if r.pos < r.buf.len() {
+            let start = r.pos
+            let len = r.buf.len()
+            let nl = std.bytes.find_byte(r.buf.view_of(), start, len, '\n')
+            if nl < len {
+                r.pos = nl + 1
+                return .Some(try { r.buf.to_str_range(start, nl + 1)? } catch {
+                    std.Malformed { .. } => fail .Io { msg: UTF8_MESSAGE }
+                })
+            }
+            if r.eof {
+                r.pos = len
+                return .Some(try { r.buf.to_str_range(start, len)? } catch {
+                    std.Malformed { .. } => fail .Io { msg: UTF8_MESSAGE }
+                })
+            }
+        }
+        read_more(mut r)?
+    }
+    .None
+}
+
+/// Interactive loop: prompt, read feedback, follow the tree until solved/quit.
+pub fn interactive(tree: Tree, guesses: [u64]) -> () needs { std.sys.Stdio } fails { Error } {
+    emit("\n=== interactive ===\nfeedback: 5 chars, g=green y=yellow b=gray (q quits)\n")?
+    let node: u16 = 0
+    let reader = new_line_reader()
+    loop {
+        if tree.terminal(node) {
+            emit("\n  guess: ${decode(guesses[tree.guess_at(node).to_u64()])}  <- answer\n")?
+            break
+        }
+        emit("  guess: ${decode(guesses[tree.guess_at(node).to_u64()])}\n  feedback: ")?
+        let line = match buffered_line(mut reader)? {
+            .Some(l) => l
+            .None => break
+        }
+        let t = line.trim()
+        if t.is_empty() {
+            continue
+        }
+        if t == "q" || t == "Q" || t == "quit" {
+            break
+        }
+        let pat = match parse_feedback(t) {
+            .Some(p) => p
+            .None => {
+                emit("  need exactly 5 chars of g/y/b\n")?
+                continue
+            }
+        }
+        if pat == ALL_GREEN {
+            emit("  solved\n")?
+            break
+        }
+        let next = tree.lookup(node, pat)
+        if next == NONE {
+            emit("  no word matches that feedback\n")?
+            break
+        }
+        node = next
+    }
+}

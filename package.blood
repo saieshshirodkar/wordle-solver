@@ -1,0 +1,5 @@
+Package {
+    name: "wordle_solver"
+    version: "4.0.0"
+    entry: "wordle_solver.main"
+}

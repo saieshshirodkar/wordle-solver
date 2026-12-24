@@ -1,0 +1,210 @@
+namespace wordle_solver
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        app()
+    }
+}
+
+priv fn app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    match parse(std.os.args()) {
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("error: $msg")
+            let _ = try { std.sys.Stdio.write_err_bytes(USAGE)?; 0u8 } catch { std.sys.IoError { .. } => 2u8 }
+            2
+        }
+        .Ok(opt) => {
+            if opt.help {
+                try { std.sys.Stdio.write_out(USAGE)?; 0 } catch { std.sys.IoError { .. } => 1 }
+            } else {
+                try { run(move opt)?; 0 } catch {
+                    e => {
+                        std.sys.Stdio.eprintln("error: ${message(e)}")
+                        1
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn vec_of(words: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(words.len())
+    for w in words {
+        out.push(w)
+    }
+    out
+}
+
+priv fn contains_word(w: u64, probes: [u64], answers: [u64]) -> bool {
+    for x in probes {
+        if x == w {
+            return true
+        }
+    }
+    for x in answers {
+        if x == w {
+            return true
+        }
+    }
+    false
+}
+
+/// Resolve the effective root: CLI wins, then env (when set at all), then the
+/// default `salet` when the guess pool contains it.
+pub fn resolve_root(requested: Option<str>, configured: Option<str>, env_root_set: bool, probes: [u64], answers: [u64]) -> Option<str> fails { Error } {
+    if requested is .Some(word) {
+        if std.text.ascii_lower_str(word.trim()) == "auto" {
+            return .None
+        }
+        return resolve_canonical(word, probes, answers)?
+    }
+    if env_root_set {
+        return match configured {
+            .None => .None
+            .Some(word) => resolve_canonical(word, probes, answers)?
+        }
+    }
+    match try_encode(DEFAULT_ROOT) {
+        .Some(enc) => {
+            if contains_word(enc, probes, answers) {
+                .Some(DEFAULT_ROOT)
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+}
+
+priv fn resolve_canonical(word: str, probes: [u64], answers: [u64]) -> Option<str> fails { Error } {
+    let canon = std.text.ascii_lower_str(word.trim())
+    let enc = match try_encode(canon) {
+        .Some(v) => v
+        .None => fail .BadRoot { word: word.clone() }
+    }
+    if contains_word(enc, probes, answers) {
+        .Some(canon)
+    } else {
+        fail .BadRoot { word: word.clone() }
+    }
+}
+
+priv fn run(move opt: Opt) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let answers = load_words(opt.list)?
+    if answers.len() > 65535 {
+        fail .TooManyAnswers { n: answers.len() }
+    }
+    let probes: Vec<u64> = if opt.answers_only {
+        []
+    } else {
+        load_words(opt.allowed)?
+    }
+    if probes.len() + answers.len() > 65535 {
+        fail .TooManyGuesses { n: probes.len() + answers.len() }
+    }
+    ensure_disjoint(probes.view_of(), answers.view_of())?
+    let config = Config.from_env()
+    let env_root_set = std.sys.Env.var_bytes("WORDLE_ROOT") is .Some(_)
+    config.root = resolve_root(opt.root, config.root, env_root_set, probes.view_of(), answers.view_of())?
+    if opt.rounds is .Some(r) {
+        config.rounds = r
+    }
+    let (tree, guesses, from_cache, hash) = resolve_tree(opt, config, probes.view_of(), answers.view_of())?
+    try { std.sys.Stdio.write_out("answers:   ${answers.len()}\nprobes:    ${probes.len()}\nfirst:     ${decode(guesses[tree.guess_at(0).to_u64()])}\n")? } catch {
+        io => fail io_failed(io)
+    }
+    let persist = !opt.no_cache && !from_cache
+    if opt.benchmark || persist {
+        let counts = secrets(answers.view_of())
+        let secret_set = Secrets.new(answers.view_of(), counts.view_of())
+        let timer = std.time.Timer.start()
+        let bench = run_bench(tree, guesses.view_of(), secret_set, 1)
+        let secs = std.time.Timer.elapsed_ns(timer).to_f64() / 1000000000.0
+        if opt.benchmark {
+            report(bench, answers.len(), secs)?
+        }
+        if persist {
+            let meta = Meta.new(probes.len(), answers.len(), bench.worst, bench.total)
+            let with_hash = Meta { input_hash: hash, ..meta }
+            let saved: Result<(), Error> = try { save(opt.cache, tree, with_hash)?; .Ok(()) } catch {
+                e => .Err(e)
+            }
+            match saved {
+                .Ok(()) => {
+                    if opt.benchmark {
+                        try { std.sys.Stdio.write_out("  cached to ${opt.cache}\n")? } catch {
+                            io => fail io_failed(io)
+                        }
+                    }
+                }
+                .Err(e) => {
+                    if opt.benchmark {
+                        try { std.sys.Stdio.write_out("  cache write failed: ${message(e)}\n")? } catch {
+                            io => fail io_failed(io)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !opt.feedback.is_empty() {
+        return answer_feedback(opt.feedback, tree, guesses.view_of())?
+    }
+    interactive(tree, guesses.view_of())?
+}
+
+priv fn scaled_ns(ns: u64, divisor: u64) -> i64 {
+    let q = ns / divisor
+    let r = ns % divisor
+    let rounded = if r * 2 >= divisor { q + 1 } else { q }
+    if rounded > 9223372036854775807 { std.i64.MAX } else { rounded.to_i64() }
+}
+
+priv fn resolve_tree(opt: Opt, config: Config, probes: [u64], answers: [u64]) -> (Tree, Vec<u64>, bool, u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let timer = std.time.Timer.start()
+    let hash: u64 = 0
+    if !opt.no_cache {
+        hash = hash_inputs(probes, answers, config)
+        let loaded = load(opt.cache, hash, probes.len(), answers.len())?
+        if loaded is .Some(pair) {
+            let tree = pair.0
+            let line = "tree:      cached, ${tree.node_count()} nodes ("
+            push_fixed(mut line, scaled_ns(std.time.Timer.elapsed_ns(timer), 100000), 1)
+            line.push(" ms)\n")
+            try { std.sys.Stdio.write_out(line)? } catch {
+                io => fail io_failed(io)
+            }
+            let guesses = vec_of(probes)
+            for w in answers {
+                guesses.push(w)
+            }
+            return (move tree, guesses, true, hash)
+        }
+    }
+    let (tree, guesses) = build_optimized(answers, probes, config)?
+    let line = "tree:      built, ${tree.node_count()} nodes ("
+    push_fixed(mut line, scaled_ns(std.time.Timer.elapsed_ns(timer), 1000000), 0)
+    line.push(" ms)\n")
+    try { std.sys.Stdio.write_out(line)? } catch {
+        io => fail io_failed(io)
+    }
+    (move tree, guesses, false, hash)
+}
+
+priv fn build_optimized(answers: [u64], probes: [u64], config: Config) -> (Tree, Vec<u64>) needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
+    let builder = Builder.new(vec_of(answers), vec_of(probes))?
+    builder.config = config.clone()
+    builder.build()?
+    let history = builder.optimize(config.rounds)?
+    if std.sys.Env.var("WORDLE_VERBOSE") is .Some(v) {
+        if v != "0" {
+            let line = "refine:"
+            for value in history.view_of() {
+                line.push(" ${fixed(scaled(value, 10000.0), 4)}")
+            }
+            std.sys.Stdio.eprintln(line)
+        }
+    }
+    Builder.into_parts(move builder)
+}

@@ -1,0 +1,50 @@
+namespace wordle_solver
+
+test "fmt fixed scales are exact" {
+    assert fixed(0, 0) == "0"
+    assert fixed(704, 0) == "704"
+    assert fixed(9999, 0) == "9999"
+    assert fixed(704, 1) == "70.4"
+    assert fixed(704, 2) == "7.04"
+    assert fixed(1234567, 3) == "1234.567"
+    assert fixed(34644, 4) == "3.4644"
+    assert fixed(3, 4) == "0.0003"
+    assert fixed(1000, 4) == "0.1000"
+    assert fixed(1010, 4) == "0.1010"
+}
+
+test "fmt fixed handles negatives" {
+    assert fixed(-42, 0) == "-42"
+    assert fixed(-42, 1) == "-4.2"
+    assert fixed(-42, 2) == "-0.42"
+    assert fixed(-42, 4) == "-0.0042"
+    assert fixed(-1234567, 2) == "-12345.67"
+    assert fixed(0, 2) == "0.00"
+    assert fixed(-1, 2) == "-0.01"
+}
+
+test "fmt push_fixed appends into the caller buffer" {
+    let s = "pre-"
+    push_fixed(mut s, 1500, 3)
+    push_fixed(mut s, 42, 0)
+    assert s == "pre-1.50042"
+    let t = ""
+    push_fixed(mut t, 0, 2)
+    assert t == "0.00"
+}
+
+test "fmt scaled rounds multiplies and saturates" {
+    assert scaled(1.4, 1.0) == 1
+    assert scaled(1.5, 1.0) == 2
+    assert scaled(2.5, 1.0) == 3
+    assert scaled(1234.567, 1.0) == 1235
+    assert scaled(3.4337, 10000.0) == 34337
+    assert scaled(2.5, 1000.0) == 2500
+    assert scaled(0.001, 1000000.0) == 1000
+    assert scaled(0.0, 1000.0) == 0
+    assert scaled(std.f64.INFINITY, 1.0) == std.i64.MAX
+    assert scaled(std.f64.NEG_INFINITY, 1.0) == std.i64.MIN
+    assert scaled(std.f64.NAN, 1.0) == std.i64.MAX
+    assert scaled(std.f64.MAX, 1.0) == std.i64.MAX
+    assert scaled(-2.5, 1.0) == -3
+}

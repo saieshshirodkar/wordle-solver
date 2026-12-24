@@ -1,0 +1,25 @@
+namespace wordle_solver
+
+test "error messages name path word and counts" {
+    assert message(.BadLength { path: "d/a.txt", word: "abcd" }) == "d/a.txt: 'abcd' has wrong length"
+    assert message(.BadChar { path: "d/a.txt", word: "ab1de" }) == "d/a.txt: 'ab1de' has a non a-z character"
+    assert message(.Duplicate { path: "d/a.txt", word: "soare" }) == "d/a.txt: duplicate word 'soare'"
+    assert message(.Empty { path: "d/a.txt" }) == "d/a.txt: no words"
+    assert message(.TooManyAnswers { n: 70000 }) == "too many answers (70000)"
+    assert message(.TooManyGuesses { n: 70000 }) == "guess list too long for u16 indices (70000)"
+    assert message(.TooManyNodes { n: 65536 }) == "too many tree nodes (65536)"
+    assert message(.NoCandidate { node: 42 }) == "no candidate guess at node 42"
+    assert message(.DepthExceeded { node: 7, depth: 64 }) == "worst case exceeds 64 guesses at node 7"
+    assert message(.BadSecret { index: -1 }) == "secret index -1 out of range"
+    assert message(.BadFeedback { text: "xyz" }) == "need exactly 5 chars of g/y/b, got 'xyz'"
+    assert message(.BadRoot { word: "zzzzz" }) == "'zzzzz' is not a word in the guess list"
+    assert message(.NoMatch) == "no word matches that feedback"
+}
+
+test "error io renders the rust message" {
+    let io = std.sys.IoError { kind: .NotFound, path: "missing.txt" }
+    assert message(io_failed(io)) == "No such file or directory (os error 2)"
+    assert message(.Io { msg: "missing" }) == "missing"
+    let denied = std.sys.IoError { kind: .Denied, path: "x" }
+    assert message(io_failed(denied)) == "Permission denied (os error 13)"
+}

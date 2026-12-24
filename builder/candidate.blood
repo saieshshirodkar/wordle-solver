@@ -1,0 +1,64 @@
+namespace wordle_solver
+
+/// How many pool threads the host offers (never zero).
+pub fn threads_available() -> u64 needs { std.tasks.Tasks } {
+    let w = std.tasks.Tasks.width()
+    if w == 0 { 1 } else { w }
+}
+
+pub const NO_INDEX: u16 = 65535
+
+/// One scored guess candidate; the default (`NO_INDEX`, infinite cost) loses to all.
+@derive(Copy)
+pub struct Candidate {
+    pub selection: f64
+    pub max_bucket: u16
+    pub nonzero: u16
+    pub index: u16
+    pub is_answer: bool
+}
+
+pub fn Candidate.default() -> Candidate {
+    Candidate { selection: std.f64.INFINITY, max_bucket: 0, nonzero: 0, index: NO_INDEX, is_answer: false }
+}
+
+/// An answer guess that isolates every remaining answer wins outright.
+@inline(always)
+pub fn Candidate.perfect(c: Candidate) -> bool {
+    c.index != NO_INDEX && c.is_answer && c.max_bucket == 1
+}
+
+/// Strict candidate order: perfect first, then selection (epsilon band),
+/// then answer-ness, widest bucket, bucket count, and finally index.
+pub fn candidate_better(a: Candidate, b: Candidate) -> bool {
+    if a.index == NO_INDEX {
+        return false
+    }
+    if b.index == NO_INDEX {
+        return true
+    }
+    let pa = a.perfect()
+    let pb = b.perfect()
+    if pa != pb {
+        return pa
+    }
+    if pa {
+        return a.index < b.index
+    }
+    if a.selection < b.selection - 1e-12 {
+        return true
+    }
+    if a.selection > b.selection + 1e-12 {
+        return false
+    }
+    if a.is_answer != b.is_answer {
+        return a.is_answer
+    }
+    if a.max_bucket != b.max_bucket {
+        return a.max_bucket < b.max_bucket
+    }
+    if a.nonzero != b.nonzero {
+        return a.nonzero > b.nonzero
+    }
+    a.index < b.index
+}

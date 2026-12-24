@@ -1,0 +1,330 @@
+namespace wordle_solver
+
+pub const MAX_DEPTH: u32 = 64
+
+priv const MATRIX_CAP: u64 = 67108864
+priv const DEPTH_CAP: u64 = 66
+priv const LOOKAHEAD_MAXLEN: u64 = 256
+priv const LOOKAHEAD_N: u64 = 8
+
+/// Entropy-tree builder. Answers live in `guesses[num_probes..]`; no second copy.
+pub struct Builder {
+    pub guesses: Vec<u64>
+    pub counts: Vec<[u8; 26]>
+    pub num_probes: u64
+    pub num_answers: u64
+    pub matrix: Vec<u8>
+    pub scores: ScoreTable
+    pub levels: Vec<Vec<u16>>
+    pub offsets: Vec<u64>
+    pub lengths: Vec<u64>
+    pub forced_root: Option<u16>
+    pub config: Config
+    pub tree: Tree
+    pub lookahead: bool
+}
+
+pub fn Builder.new(move answers: Vec<u64>, move probes: Vec<u64>) -> Builder fails { Error } {
+    Builder.with_config(move answers, move probes, Config.default())?
+}
+
+pub fn Builder.with_config(move answers: Vec<u64>, move probes: Vec<u64>, move config: Config) -> Builder fails { Error } {
+    let num_answers = answers.len()
+    let num_probes = probes.len()
+    if num_answers == 0 {
+        fail .Empty { path: "answers" }
+    }
+    if num_answers > MAX_ANSWERS {
+        fail .TooManyAnswers { n: num_answers }
+    }
+    if num_probes + num_answers > 65535 {
+        fail .TooManyGuesses { n: num_probes + num_answers }
+    }
+    ensure_unique(probes.view_of(), "probes")?
+    ensure_unique(answers.view_of(), "answers")?
+    ensure_disjoint(probes.view_of(), answers.view_of())?
+    let counts: Vec<[u8; 26]> = Vec.with_capacity(num_answers)
+    for w in answers.view_of() {
+        counts.push(letter_counts(w))
+    }
+    let scores = ScoreTable.entropy(num_answers)
+    let levels: Vec<Vec<u16>> = []
+    for _ in 0..DEPTH_CAP {
+        levels.push([])
+    }
+    let guesses = probes
+    for w in answers.view_of() {
+        guesses.push(w)
+    }
+    Builder {
+        guesses: move guesses
+        counts: move counts
+        num_probes
+        num_answers
+        matrix: []
+        scores
+        levels
+        offsets: Vec.filled(DEPTH_CAP, 0)
+        lengths: Vec.filled(DEPTH_CAP, 0)
+        forced_root: .None
+        config: move config
+        tree: Tree.new()
+        lookahead: false
+    }
+}
+
+pub fn Builder.tree(b: Builder) -> view Tree from { b } {
+    b.tree
+}
+
+pub fn Builder.into_parts(move b: Builder) -> (Tree, Vec<u64>) {
+    let tree = std.mem.replace(mut b.tree, Tree.new())
+    let guesses = std.mem.replace(mut b.guesses, [])
+    (move tree, move guesses)
+}
+
+pub fn Builder.build(mut b: Builder) -> () needs { std.tasks.Tasks } fails { Error } {
+    b.scores = ScoreTable.green_aware(b.num_answers, b.config.lambda, b.config.green)
+    b.forced_root = resolve_forced_root(b)?
+    rebuild(mut b)?
+}
+
+priv fn resolve_forced_root(b: Builder) -> Option<u16> fails { Error } {
+    match b.config.root {
+        .None => .None
+        .Some(word) => {
+            let canon = std.text.ascii_lower_str(word.trim())
+            let enc = match try_encode(canon) {
+                .Some(v) => v
+                .None => fail .BadRoot { word: word.clone() }
+            }
+            for i in 0..b.guesses.len() {
+                if b.guesses[i] == enc {
+                    if i > 65535 {
+                        fail .BadRoot { word: word.clone() }
+                    }
+                    return .Some(i.to_u16())
+                }
+            }
+            fail .BadRoot { word: word.clone() }
+        }
+    }
+}
+
+priv fn rebuild(mut b: Builder) -> () needs { std.tasks.Tasks } fails { Error } {
+    ensure_matrix(mut b)
+    b.tree = reserved_tree()
+    let _ = b.tree.push_node(0, 0, 0, 0)?
+    let n = b.num_answers
+    b.levels[0].clear()
+    for i in 0..n {
+        b.levels[0].push(i.to_u16())
+    }
+    b.offsets[0] = 0
+    b.lengths[0] = n
+    build_node(mut b, 0, 0)?
+}
+
+priv fn ensure_matrix(mut b: Builder) -> () needs { std.tasks.Tasks } {
+    let row_len = b.guesses.len()
+    let need = row_len * b.num_answers
+    if b.matrix.len() == need || need > MATRIX_CAP {
+        return
+    }
+    let matrix: Vec<u8> = Vec.filled(need, 0)
+    let avail = threads_available()
+    let threads = std.num.min(avail, b.num_answers)
+    if threads <= 1 {
+        for ai in 0..b.num_answers {
+            let target = b.guesses[b.num_probes + ai]
+            let cnt = b.counts[ai]
+            let t0 = (target & 255).to_u8()
+            let t1 = ((target >> 8) & 255).to_u8()
+            let t2 = ((target >> 16) & 255).to_u8()
+            let t3 = ((target >> 24) & 255).to_u8()
+            let t4 = ((target >> 32) & 255).to_u8()
+            for gi in 0..row_len {
+                let g = b.guesses[gi]
+                matrix[ai * row_len + gi] = pattern_letters((g & 255).to_u8(), ((g >> 8) & 255).to_u8(), ((g >> 16) & 255).to_u8(), ((g >> 24) & 255).to_u8(), ((g >> 32) & 255).to_u8(), t0, t1, t2, t3, t4, cnt)
+            }
+        }
+    } else {
+        let rows_per = (b.num_answers + threads - 1) / threads
+        let chunk_len = rows_per * row_len
+        let guesses: [u64] = b.guesses.view_of()
+        let counts: [[u8; 26]] = b.counts.view_of()
+        let num_probes = b.num_probes
+        std.tasks.par_for_chunks_mut<u8>(mut matrix.items.view_of_mut(), chunk_len, { idx: u64, mut part: [u8] => {
+            let lo = idx * rows_per
+            for k in 0..part.len() / row_len {
+                let ai = lo + k
+                if ai >= counts.len() {
+                    break
+                }
+                let target = guesses[num_probes + ai]
+                let cnt = counts[ai]
+                let t0 = (target & 255).to_u8()
+                let t1 = ((target >> 8) & 255).to_u8()
+                let t2 = ((target >> 16) & 255).to_u8()
+                let t3 = ((target >> 24) & 255).to_u8()
+                let t4 = ((target >> 32) & 255).to_u8()
+                for gi in 0..row_len {
+                    let g = guesses[gi]
+                    part[k * row_len + gi] = pattern_letters((g & 255).to_u8(), ((g >> 8) & 255).to_u8(), ((g >> 16) & 255).to_u8(), ((g >> 24) & 255).to_u8(), ((g >> 32) & 255).to_u8(), t0, t1, t2, t3, t4, cnt)
+                }
+            }
+        } })
+    }
+    b.matrix = move matrix
+}
+
+@inline(always)
+priv fn pattern_at(b: Builder, gi: u64, ai: u64) -> u8 {
+    if b.matrix.is_empty() {
+        pattern(b.guesses[gi], b.guesses[b.num_probes + ai], b.counts[ai])
+    } else {
+        b.matrix[ai * b.guesses.len() + gi]
+    }
+}
+
+pub fn Builder.optimize(mut b: Builder, rounds: u64) -> Vec<f64> needs { std.tasks.Tasks } fails { Error } {
+    b.forced_root = resolve_forced_root(b)?
+    let history: Vec<f64> = []
+    history.push(b.expected_guesses())
+    let best_tree = b.tree.clone()
+    let best_avg = history[0]
+    for _ in 0..rounds {
+        b.scores = Builder.fit_value_function(b.tree, b.num_answers, b.config.lambda, b.config.green, b.config.stat)
+        rebuild(mut b)?
+        let avg = b.expected_guesses()
+        history.push(avg)
+        if avg + 1e-9 < best_avg {
+            best_avg = avg
+            best_tree = b.tree.clone()
+        } else {
+            break
+        }
+    }
+    if rounds > 0 {
+        b.scores = Builder.fit_value_function(best_tree, b.num_answers, b.config.lambda, b.config.green, b.config.stat)
+        b.lookahead = true
+        rebuild(mut b)?
+        b.lookahead = false
+        let avg = b.expected_guesses()
+        history.push(avg)
+        if avg + 1e-9 < best_avg {
+            best_avg = avg
+            best_tree = b.tree.clone()
+        }
+    }
+    b.tree = move best_tree
+    history
+}
+
+priv fn build_node(mut b: Builder, node: u16, depth: u32) -> () needs { std.tasks.Tasks } fails { Error } {
+    if depth >= MAX_DEPTH {
+        fail .DepthExceeded { node, depth }
+    }
+    let level = depth.to_u64()
+    let start = b.offsets[level]
+    let len = b.lengths[level]
+    let forced = b.forced_root
+    if len == 1 {
+        let ans = b.levels[level][start]
+        let answer_guess = (b.num_probes + ans.to_u64()).to_u16()
+        if node == 0 {
+            if forced is .Some(root) {
+                if root != answer_guess {
+                    return split_forced_single(mut b, node, root, answer_guess, ans)?
+                }
+            }
+        }
+        b.tree.guess[node.to_u64()] = answer_guess
+        b.tree.offset[node.to_u64()] = b.tree.pattern.len().to_u32()
+        b.tree.count[node.to_u64()] = 0
+        b.tree.weight[node.to_u64()] = 1
+        return
+    }
+    if len == 2 && !(node == 0 && forced is .Some(_)) {
+        return split_last_two(mut b, node, level, start)?
+    }
+    if node == 0 && forced is .Some(root) {
+        return build_children(mut b, node, depth, root)?
+    }
+    let rem: Vec<u16> = []
+    for k in 0..len {
+        rem.push(b.levels[level][start + k])
+    }
+    if b.lookahead && depth <= 1 && len <= LOOKAHEAD_MAXLEN {
+        let chosen = b.lookahead_pick(node, depth, rem.view_of())
+        return build_children(mut b, node, depth, chosen)?
+    }
+    let threads = b.threads_for(b.guesses.len() * len)
+    let guess: u16 = pick(node, b.matrix.view_of(), b.guesses.view_of(), b.counts.view_of(), b.scores, b.num_probes, rem.view_of(), threads)?
+    build_children(mut b, node, depth, guess)?
+}
+
+priv fn build_children(mut b: Builder, node: u16, depth: u32, guess: u16) -> () needs { std.tasks.Tasks } fails { Error } {
+    let level = depth.to_u64()
+    let start = b.offsets[level]
+    let len = b.lengths[level]
+    let (live, nlive) = b.partition(level, start, len, guess)
+    let base = b.tree.pattern.len()
+    for _ in 0..nlive {
+        b.tree.pattern.push(0)
+        b.tree.child.push(0)
+    }
+    for k in 0..nlive {
+        b.tree.pattern[base + k] = live[k].0
+    }
+    let next = level + 1
+    for k in 0..nlive {
+        let entry = live[k]
+        let child = b.tree.push_node(base.to_u32(), 0, 0, entry.1)?
+        b.offsets[next] = entry.2.to_u64()
+        b.lengths[next] = entry.1.to_u64()
+        build_node(mut b, child, depth + 1)?
+        b.tree.child[base + k] = child
+    }
+    b.tree.guess[node.to_u64()] = guess
+    b.tree.offset[node.to_u64()] = base.to_u32()
+    b.tree.count[node.to_u64()] = nlive.to_u8()
+    b.tree.weight[node.to_u64()] = len.to_u32()
+}
+
+priv fn split_forced_single(mut b: Builder, node: u16, guess: u16, answer_guess: u16, ans: u16) -> () fails { Error } {
+    let base = b.tree.pattern.len().to_u32()
+    b.tree.pattern.push(0)
+    b.tree.child.push(0)
+    let child = b.tree.push_node(base, 0, answer_guess, 1)?
+    b.tree.offset[child.to_u64()] = base
+    let gw = b.guesses[guess.to_u64()]
+    let ai = ans.to_u64()
+    b.tree.pattern[base.to_u64()] = pattern(gw, b.guesses[b.num_probes + ai], b.counts[ai])
+    b.tree.child[base.to_u64()] = child
+    b.tree.guess[node.to_u64()] = guess
+    b.tree.offset[node.to_u64()] = base
+    b.tree.count[node.to_u64()] = 1
+    b.tree.weight[node.to_u64()] = 1
+}
+
+priv fn split_last_two(mut b: Builder, node: u16, level: u64, start: u64) -> () fails { Error } {
+    let first = b.levels[level][start]
+    let second = b.levels[level][start + 1]
+    let guess = (b.num_probes + first.to_u64()).to_u16()
+    let base = b.tree.pattern.len()
+    b.tree.pattern.push(0)
+    b.tree.child.push(0)
+    let child = b.tree.push_node(base.to_u32(), 0, 0, 1)?
+    b.tree.guess[child.to_u64()] = (b.num_probes + second.to_u64()).to_u16()
+    b.tree.offset[child.to_u64()] = base.to_u32()
+    b.tree.count[child.to_u64()] = 0
+    let gw = b.guesses[guess.to_u64()]
+    let si = second.to_u64()
+    b.tree.pattern[base] = pattern(gw, b.guesses[b.num_probes + si], b.counts[si])
+    b.tree.child[base] = child
+    b.tree.guess[node.to_u64()] = guess
+    b.tree.offset[node.to_u64()] = base.to_u32()
+    b.tree.count[node.to_u64()] = 1
+    b.tree.weight[node.to_u64()] = 2
+}

@@ -1,0 +1,139 @@
+namespace wordle_solver
+
+/// The secrets under test: answer words with their letter tallies.
+pub struct Secrets {
+    pub words: Vec<u64>
+    pub counts: Vec<[u8; 26]>
+}
+
+pub fn Secrets.new(words: [u64], counts: [[u8; 26]]) -> Secrets {
+    assert words.len() == counts.len()
+    let ws: Vec<u64> = []
+    for w in words {
+        ws.push(w)
+    }
+    let cs: Vec<[u8; 26]> = []
+    for c in counts {
+        cs.push(c)
+    }
+    Secrets { words: move ws, counts: move cs }
+}
+
+@inline(always)
+pub fn Secrets.len(s: Secrets) -> u64 {
+    s.words.len()
+}
+
+@inline(always)
+pub fn Secrets.is_empty(s: Secrets) -> bool {
+    s.words.is_empty()
+}
+
+/// Letter tallies for every word, in order.
+pub fn secrets(words: [u64]) -> Vec<[u8; 26]> {
+    let out: Vec<[u8; 26]> = Vec.with_capacity(words.len())
+    for w in words {
+        out.push(letter_counts(w))
+    }
+    out
+}
+
+/// Guesses needed for one secret; -1 when the walk falls off the tree.
+pub fn walk(tree: Tree, guesses: [u64], s: Secrets, secret: u64) -> i32 {
+    loop (node: u16 = 0, made: i32 = 0) {
+        if tree.terminal(node) {
+            break made + 1
+        }
+        let fb = pattern(guesses[tree.guess_at(node).to_u64()], s.words[secret], s.counts[secret])
+        if fb == ALL_GREEN {
+            break made + 1
+        }
+        let next = tree.lookup(node, fb)
+        if next == NONE {
+            break -1
+        }
+        continue(next, made + 1)
+    }
+}
+
+/// `walk` by signed index, failing `BadSecret` outside the secret list.
+priv fn solve_one(tree: Tree, guesses: [u64], s: Secrets, secret: i32) -> i32 fails { Error } {
+    if secret < 0 {
+        fail .BadSecret { index: secret }
+    }
+    let idx = secret.to_u64()
+    if s.is_empty() || idx >= s.len() {
+        fail .BadSecret { index: secret }
+    }
+    walk(tree, guesses, s, idx)
+}
+
+/// Benchmark outcome over every secret.
+pub struct Bench {
+    pub counts: Vec<i32>
+    pub total: i64
+    pub avg: f64
+    pub stddev: f64
+    pub worst: i32
+    pub failed: u64
+}
+
+pub fn Bench.default() -> Bench {
+    Bench { counts: [], total: 0, avg: 0.0, stddev: 0.0, worst: 0, failed: 0 }
+}
+
+/// Walk every secret; `lanes` only splits the work, never changes counts.
+pub fn run_bench(tree: Tree, guesses: [u64], s: Secrets, lanes: u64) -> Bench needs { std.tasks.Tasks } {
+    let n = s.len()
+    let capped = std.num.min(std.num.max(lanes, 1), std.num.max(n, 1))
+    let counts: Vec<i32> = Vec.filled(n, -1)
+    if s.is_empty() {
+        return summarise(move counts)
+    }
+    if capped == 1 {
+        for i in 0..n {
+            counts[i] = walk(tree, guesses, s, i)
+        }
+        return summarise(move counts)
+    }
+    let chunk = (n + capped - 1) / capped
+    std.tasks.par_for_chunks_mut<i32>(mut counts.items.view_of_mut(), chunk, { idx: u64, mut part: [i32] => {
+        let start = idx * chunk
+        for off in 0..part.len() {
+            part[off] = walk(tree, guesses, s, start + off)
+        }
+    } })
+    summarise(move counts)
+}
+
+priv fn summarise(move counts: Vec<i32>) -> Bench {
+    let n = counts.len()
+    let total: i64 = 0
+    let worst: i32 = 0
+    let solved: u64 = 0
+    for c in counts.view_of() {
+        if c <= 0 {
+            continue
+        }
+        total += c.to_i64()
+        worst = std.num.max(worst, c)
+        solved += 1
+    }
+    let avg: f64 = if solved == 0 { 0.0 } else { total.to_f64() / solved.to_f64() }
+    let sq = 0.0
+    for c in counts.view_of() {
+        if c <= 0 {
+            continue
+        }
+        let d = c.to_f64() - avg
+        sq += d * d
+    }
+    let bench = Bench.default()
+    bench.counts = move counts
+    bench.total = total
+    bench.avg = avg
+    bench.stddev = if solved == 0 { 0.0 } else { std.f64.sqrt(sq / solved.to_f64()) }
+    bench.worst = worst
+    bench.failed = n - solved
+    bench
+}

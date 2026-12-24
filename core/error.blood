@@ -1,0 +1,83 @@
+namespace wordle_solver
+
+/// Every recoverable solver failure, rendered exactly as the Rust `Error` did.
+pub enum Error {
+    Io { msg: str }
+    BadLength { path: str, word: str }
+    BadChar { path: str, word: str }
+    Duplicate { path: str, word: str }
+    Empty { path: str }
+    TooManyAnswers { n: u64 }
+    TooManyGuesses { n: u64 }
+    TooManyNodes { n: u64 }
+    NoCandidate { node: u16 }
+    DepthExceeded { node: u16, depth: u32 }
+    BadSecret { index: i32 }
+    BadFeedback { text: str }
+    BadRoot { word: str }
+    NoMatch
+}
+
+/// The Rust `std::io::Error` display text for a host I/O failure.
+pub fn io_message(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        .Exists => "File exists (os error 17)"
+        .NotDir => "Not a directory (os error 20)"
+        .IsDir => "Is a directory (os error 21)"
+        .Invalid => "Invalid argument (os error 22)"
+        .BrokenPipe => "Broken pipe (os error 32)"
+        .NotEmpty => "Directory not empty (os error 39)"
+        .WouldBlock => "Resource temporarily unavailable (os error 11)"
+        .TimedOut => "Connection timed out (os error 110)"
+        .UnexpectedEof => "failed to fill whole buffer"
+        .Other { code } => match code {
+            1 => "Operation not permitted (os error 1)"
+            2 => "No such file or directory (os error 2)"
+            4 => "Interrupted system call (os error 4)"
+            5 => "Input/output error (os error 5)"
+            11 => "Resource temporarily unavailable (os error 11)"
+            12 => "Cannot allocate memory (os error 12)"
+            13 => "Permission denied (os error 13)"
+            17 => "File exists (os error 17)"
+            20 => "Not a directory (os error 20)"
+            21 => "Is a directory (os error 21)"
+            22 => "Invalid argument (os error 22)"
+            24 => "Too many open files (os error 24)"
+            28 => "No space left on device (os error 28)"
+            30 => "Read-only file system (os error 30)"
+            36 => "File name too long (os error 36)"
+            40 => "Too many levels of symbolic links (os error 40)"
+            _ => "Unknown error (os error ${code})"
+        }
+    }
+}
+
+/// Wrap a host I/O failure as a solver `Io` error with a Rust-style message.
+priv fn io_failed(e: std.sys.IoError) -> Error {
+    Error.Io { msg: io_message(e) }
+}
+
+/// Invalid UTF-8 where Rust `read_to_string` / `read_line` reported it.
+pub const UTF8_MESSAGE: str = "stream did not contain valid UTF-8"
+
+/// The one-line rendering printed after `error: ` by `main`.
+pub fn message(e: Error) -> str {
+    match e {
+        .Io { msg } => msg.clone()
+        .BadLength { path, word } => "$path: '$word' has wrong length"
+        .BadChar { path, word } => "$path: '$word' has a non a-z character"
+        .Duplicate { path, word } => "$path: duplicate word '$word'"
+        .Empty { path } => "$path: no words"
+        .TooManyAnswers { n } => "too many answers ($n)"
+        .TooManyGuesses { n } => "guess list too long for u16 indices ($n)"
+        .TooManyNodes { n } => "too many tree nodes ($n)"
+        .NoCandidate { node } => "no candidate guess at node $node"
+        .DepthExceeded { node, depth } => "worst case exceeds $depth guesses at node $node"
+        .BadSecret { index } => "secret index $index out of range"
+        .BadFeedback { text } => "need exactly 5 chars of g/y/b, got '$text'"
+        .BadRoot { word } => "'$word' is not a word in the guess list"
+        .NoMatch => "no word matches that feedback"
+    }
+}

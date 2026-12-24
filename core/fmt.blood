@@ -1,0 +1,44 @@
+namespace wordle_solver
+
+/// `round(value * factor)` saturated to `i64`, matching Rust float-to-int casts:
+/// non-finite rounds to the nearer `i64` end by sign bit (NaN constant is positive).
+pub fn scaled(value: f64, factor: f64) -> i64 {
+    let v = std.f64.round(value * factor)
+    if std.f64.is_finite(v) {
+        v.to_i64()
+    } else if (std.f64.to_bits(v) >> 63) == 1 {
+        std.i64.MIN
+    } else {
+        std.i64.MAX
+    }
+}
+
+/// Append `value` in fixed point with `digits` fractional digits (zero padded).
+pub fn push_fixed(mut out: str, value: i64, digits: u64) {
+    if value < 0 {
+        out.push("-")
+    }
+    let mag: u64 = if value < 0 { value.to_u64().wrapping_neg() } else { value.to_u64() }
+    let scale: u64 = 1
+    for _ in 0..digits {
+        scale *= 10
+    }
+    let whole = mag / scale
+    let frac = mag % scale
+    out.push_u64(whole)
+    if digits > 0 {
+        out.push(".")
+        let div = scale / 10
+        for _ in 0..digits {
+            out.push("${(frac / div) % 10}")
+            div /= 10
+        }
+    }
+}
+
+/// `value` in fixed point with `digits` fractional digits (zero padded).
+pub fn fixed(value: i64, digits: u64) -> str {
+    let s = ""
+    push_fixed(mut s, value, digits)
+    s
+}

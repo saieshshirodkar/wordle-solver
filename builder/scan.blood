@@ -1,0 +1,436 @@
+namespace wordle_solver
+
+priv const SCAN_BLOCK: u64 = 64
+priv const MIN_WORK_PER_THREAD: u64 = 4000
+
+/// Per-range histogram scratch: 256 pattern counters per candidate in the block.
+priv struct Scratch {
+    priv counts: Vec<u16>
+    priv dirty: Vec<u8>
+    priv lens: Vec<u32>
+    priv maxs: Vec<u16>
+}
+
+priv fn new_scratch(width: u64) -> Scratch {
+    Scratch {
+        counts: Vec.filled(width * 256, 0)
+        dirty: Vec.filled(width * 256, 0)
+        lens: Vec.filled(width, 0)
+        maxs: Vec.filled(width, 0)
+    }
+}
+
+priv fn scratch_reset(mut s: Scratch, n: u64) {
+    for i in 0..n {
+        let base = i * 256
+        for j in 0..s.lens[i].to_u64() {
+            s.counts[base + s.dirty[base + j].to_u64()] = 0
+        }
+        s.lens[i] = 0
+        s.maxs[i] = 0
+    }
+}
+
+priv fn scratch_score(s: Scratch, i: u64, table: ScoreTable) -> f64 {
+    let lut: [f64] = table.lut.view_of()
+    let base = i * 256
+    let acc = 0.0
+    for j in 0..s.lens[i].to_u64() {
+        let p = s.dirty[base + j]
+        let c = s.counts[base + p.to_u64()]
+        acc += lut[c.to_u64()]
+        if c == 1 && p.to_u64() != ALL_GREEN.to_u64() {
+            acc += table.singleton_penalty()
+        }
+    }
+    acc
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn scratch_add(mut s: Scratch, i: u64, p: u8) {
+    let base = i * 256
+    let at = base + p.to_u64()
+    s.counts[at] += 1
+    let c = s.counts[at]
+    if c == 1 {
+        let l = s.lens[i].to_u64()
+        s.dirty[base + l] = p
+        s.lens[i] = (l + 1).to_u32()
+    }
+    if c > s.maxs[i] {
+        s.maxs[i] = c
+    }
+}
+
+priv fn is_remaining_answer(num_probes: u64, rem: [u16], gi: u64) -> bool {
+    if gi < num_probes {
+        return false
+    }
+    let diff = gi - num_probes
+    if diff > 65535 {
+        return false
+    }
+    let needle = diff.to_u16()
+    let lo: u64 = 0
+    let hi: u64 = rem.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let v = rem[mid]
+        if v < needle {
+            lo = mid + 1
+        } else if v > needle {
+            hi = mid
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Fill one block of candidate histograms from the matrix (or direct patterns
+/// when the matrix was skipped). Answers outer, candidates inner, so each
+/// candidate's dirty order matches a per-candidate scan exactly.
+@overflow(wrap)
+priv fn scan_fill(
+    mut s: Scratch,
+    matrix: [u8],
+    guesses: [u64],
+    counts: [[u8; 26]],
+    num_probes: u64,
+    rem: [u16],
+    base_guess: u64,
+    width: u64
+) {
+    if matrix.is_empty() {
+        for ai in rem {
+            let a = ai.to_u64()
+            let target = guesses[num_probes + a]
+            let cnt = counts[a]
+            for i in 0..width {
+                scratch_add(mut s, i, pattern(guesses[base_guess + i], target, cnt))
+            }
+        }
+    } else {
+        let row_len = guesses.len()
+        let hcounts = s.counts.items.view_of_mut()
+        let dirty = s.dirty.items.view_of_mut()
+        let lens = s.lens.items.view_of_mut()
+        let maxs = s.maxs.items.view_of_mut()
+        for ai in rem {
+            let base = ai.to_u64() * row_len + base_guess
+            for i in 0..width {
+                let p = matrix[base + i]
+                let at = i * 256 + p.to_u64()
+                hcounts[at] += 1
+                let c = hcounts[at]
+                if c == 1 {
+                    let l = lens[i].to_u64()
+                    dirty[i * 256 + l] = p
+                    lens[i] = (l + 1).to_u32()
+                }
+                if c > maxs[i] {
+                    maxs[i] = c
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn run_range(
+    matrix: [u8],
+    guesses: [u64],
+    counts: [[u8; 26]],
+    scores: ScoreTable,
+    num_probes: u64,
+    rem: [u16],
+    lo: u16,
+    hi: u16
+) -> Candidate {
+    let best = Candidate.default()
+    if lo >= hi {
+        return best
+    }
+    let span = (hi - lo).to_u64()
+    let block_w = if span < SCAN_BLOCK { span } else { SCAN_BLOCK }
+    let scratch = new_scratch(block_w)
+    let hi64 = hi.to_u64()
+    let block_start = lo.to_u64()
+    while block_start < hi64 {
+        let block_end = block_start + SCAN_BLOCK
+        if block_end > hi64 {
+            block_end = hi64
+        }
+        let width = block_end - block_start
+        scratch_reset(mut scratch, width)
+        scan_fill(mut scratch, matrix, guesses, counts, num_probes, rem, block_start, width)
+        for i in 0..width {
+            let gi = block_start + i
+            let cand = Candidate {
+                selection: scratch_score(scratch, i, scores)
+                max_bucket: scratch.maxs[i]
+                nonzero: scratch.lens[i].to_u16()
+                index: gi.to_u16()
+                is_answer: is_remaining_answer(num_probes, rem, gi)
+            }
+            if candidate_better(cand, best) {
+                best = cand
+            }
+        }
+        block_start = block_end
+    }
+    best
+}
+
+/// Small remaining sets score their own answers directly, as in Rust.
+priv fn scan_candidates(guesses: [u64], counts: [[u8; 26]], scores: ScoreTable, num_probes: u64, rem: [u16]) -> Candidate {
+    let best = Candidate.default()
+    let hist = Histogram.default()
+    for candidate in rem {
+        let ci = candidate.to_u64()
+        let guess = guesses[num_probes + ci]
+        hist.reset()
+        for answer in rem {
+            let ai = answer.to_u64()
+            hist.add(pattern(guess, guesses[num_probes + ai], counts[ai]))
+        }
+        let cand = Candidate {
+            selection: hist.score(scores)
+            max_bucket: hist.max_bucket()
+            nonzero: hist.nonzero()
+            index: (num_probes + ci).to_u16()
+            is_answer: true
+        }
+        if candidate_better(cand, best) {
+            best = cand
+        }
+    }
+    best
+}
+
+@derive(Copy)
+priv struct ChunkRange {
+    priv lo: u64
+    priv hi: u64
+}
+
+/// Pick the best guess index for `rem`, chunking the guess range exactly as
+/// the Rust pool did and merging chunk winners in index order.
+pub fn pick(
+    node: u16,
+    matrix: [u8],
+    guesses: [u64],
+    counts: [[u8; 26]],
+    scores: ScoreTable,
+    num_probes: u64,
+    rem: [u16],
+    threads: u64
+) -> u16 needs { std.tasks.Tasks } fails { Error } {
+    let hi = if guesses.len() > 65535 { 65535 } else { guesses.len() }
+    let lanes = if threads == 0 { 1 } else { threads }
+    let best = if rem.len() < 4 {
+        scan_candidates(guesses, counts, scores, num_probes, rem)
+    } else {
+        let chunk = (hi + lanes - 1) / lanes
+        let descs: Vec<ChunkRange> = Vec.with_capacity(lanes)
+        for t in 0..lanes {
+            let shift = chunk * t
+            let lo = if shift < hi { shift } else { hi }
+            let end = lo + chunk
+            if end > hi {
+                end = hi
+            }
+            descs.push(ChunkRange { lo, hi: end })
+        }
+        let results = std.tasks.par_map(descs.view_of(), { d => run_range(matrix, guesses, counts, scores, num_probes, rem, d.lo.to_u16(), d.hi.to_u16()) })
+        let merged = Candidate.default()
+        for c in results.view_of() {
+            if candidate_better(c, merged) {
+                merged = c
+            }
+        }
+        merged
+    }
+    if best.index == NO_INDEX {
+        fail .NoCandidate { node }
+    }
+    best.index
+}
+
+/// Thread count for a scan of this many guess/answer pairs.
+pub fn Builder.threads_for(b: Builder, work: u64) -> u64 needs { std.tasks.Tasks } {
+    let hw = b.config.threads()
+    let by_work = work / MIN_WORK_PER_THREAD
+    std.num.min(hw, if by_work < 1 { 1 } else { by_work })
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pat_at(matrix: [u8], guesses: [u64], counts: [[u8; 26]], num_probes: u64, gi: u64, ai: u64) -> u8 {
+    if matrix.is_empty() {
+        pattern(guesses[gi], guesses[num_probes + ai], counts[ai])
+    } else {
+        matrix[ai * guesses.len() + gi]
+    }
+}
+
+priv fn candidate_cmp(a: Candidate, b: Candidate) -> std.Ordering {
+    let pa = a.perfect()
+    let pb = b.perfect()
+    if pa != pb {
+        return if pa { .Less } else { .Greater }
+    }
+    if a.selection < b.selection {
+        return .Less
+    }
+    if a.selection > b.selection {
+        return .Greater
+    }
+    if a.is_answer != b.is_answer {
+        return if a.is_answer { .Less } else { .Greater }
+    }
+    if a.max_bucket != b.max_bucket {
+        return a.max_bucket.cmp(b.max_bucket)
+    }
+    if a.nonzero != b.nonzero {
+        return b.nonzero.cmp(a.nonzero)
+    }
+    a.index.cmp(b.index)
+}
+
+priv fn all_candidates(matrix: [u8], guesses: [u64], counts: [[u8; 26]], scores: ScoreTable, num_probes: u64, rem: [u16]) -> Vec<Candidate> {
+    let out: Vec<Candidate> = Vec.with_capacity(guesses.len())
+    let total = guesses.len()
+    let block_w = if total < SCAN_BLOCK { total } else { SCAN_BLOCK }
+    let scratch = new_scratch(block_w)
+    let base: u64 = 0
+    while base < total {
+        let end = base + SCAN_BLOCK
+        if end > total {
+            end = total
+        }
+        let width = end - base
+        scratch_reset(mut scratch, width)
+        scan_fill(mut scratch, matrix, guesses, counts, num_probes, rem, base, width)
+        for i in 0..width {
+            let gi = base + i
+            out.push(Candidate {
+                selection: scratch_score(scratch, i, scores)
+                max_bucket: scratch.maxs[i]
+                nonzero: scratch.lens[i].to_u16()
+                index: gi.to_u16()
+                is_answer: is_remaining_answer(num_probes, rem, gi)
+            })
+        }
+        base = end
+    }
+    out
+}
+
+priv fn push_sorted(mut v: Vec<Candidate>, c: Candidate) {
+    v.push(c)
+    let i = v.len() - 1
+    while i > 0 {
+        if candidate_cmp(v[i], v[i - 1]) is .Less {
+            let prev = v[i - 1]
+            v[i - 1] = v[i]
+            v[i] = prev
+            i -= 1
+        } else {
+            break
+        }
+    }
+}
+
+/// The `n` best candidates by `candidate_cmp`, in order (same set as sorting).
+priv fn top_candidates(cands: [Candidate], n: u64) -> Vec<Candidate> {
+    let short: Vec<Candidate> = []
+    if n == 0 {
+        return short
+    }
+    for c in cands {
+        if short.len() < n {
+            push_sorted(mut short, c)
+        } else if candidate_cmp(c, short[short.len() - 1]) is .Less {
+            short.truncate(short.len() - 1)
+            push_sorted(mut short, c)
+        }
+    }
+    short
+}
+
+/// Lookahead guess: score a shortlist by the exact cost of the subtree each
+/// candidate actually builds (snapshot/restore around hypothetical builds).
+pub fn Builder.lookahead_pick(mut b: Builder, node: u16, depth: u32, rem: [u16]) -> u16 needs { std.tasks.Tasks } {
+    let snap_tree = b.tree.clone()
+    let snap_levels = b.levels.clone()
+    let snap_offsets = b.offsets.clone()
+    let snap_lengths = b.lengths.clone()
+    let cands = all_candidates(b.matrix.view_of(), b.guesses.view_of(), b.counts.view_of(), b.scores, b.num_probes, rem)
+    let short = top_candidates(cands.view_of(), LOOKAHEAD_N)
+    if rem.len() <= 32 {
+        for ai in rem {
+            let idx = (b.num_probes + ai.to_u64()).to_u16()
+            let present = false
+            for c in short.view_of() {
+                if c.index == idx {
+                    present = true
+                }
+            }
+            if !present {
+                short.push(Candidate { selection: std.f64.INFINITY, max_bucket: 0, nonzero: 0, index: idx, is_answer: true })
+            }
+        }
+    }
+    let level = depth.to_u64()
+    let best_total: u64 = std.u64.MAX
+    let best_guess: u16 = NO_INDEX
+    let best_is_answer = false
+    for cand in short.view_of() {
+        b.tree = snap_tree.clone()
+        b.levels = snap_levels.clone()
+        b.offsets = snap_offsets.clone()
+        b.lengths = snap_lengths.clone()
+        b.levels[level].clear()
+        for w in rem {
+            b.levels[level].push(w)
+        }
+        b.offsets[level] = 0
+        b.lengths[level] = rem.len()
+        let built = try { build_children(mut b, node, depth, cand.index)?; true } catch {
+            Error.TooManyNodes { .. } => false
+            Error.NoCandidate { .. } => false
+            Error.DepthExceeded { .. } => false
+            Error.Io { .. } => false
+            Error.BadLength { .. } => false
+            Error.BadChar { .. } => false
+            Error.Duplicate { .. } => false
+            Error.Empty { .. } => false
+            Error.TooManyAnswers { .. } => false
+            Error.TooManyGuesses { .. } => false
+            Error.BadSecret { .. } => false
+            Error.BadFeedback { .. } => false
+            Error.BadRoot { .. } => false
+            Error.NoMatch => false
+        }
+        if built {
+            let total = b.tree.subtree_total(node)
+            let better = total < best_total || (total == best_total && ((cand.is_answer && !best_is_answer) || (cand.is_answer == best_is_answer && cand.index < best_guess)))
+            if better {
+                best_total = total
+                best_guess = cand.index
+                best_is_answer = cand.is_answer
+            }
+        }
+    }
+    b.tree = snap_tree
+    b.levels = snap_levels
+    b.offsets = snap_offsets
+    b.lengths = snap_lengths
+    if best_guess == NO_INDEX {
+        (b.num_probes + rem[0].to_u64()).to_u16()
+    } else {
+        best_guess
+    }
+}
