@@ -131,3 +131,24 @@ test "pattern parsed feedback matches computed patterns" {
         assert (parse_feedback(rebuilt) ?? 0).to_u64() == p
     }
 }
+
+/// Straightforward reference pattern cross-checking the unrolled `pattern_letters` kernel.
+priv fn pattern_reference(guess: u64, target: u64) -> u8 {
+    let cnt: [u8; 26] = letter_counts(target)
+    let pat: u16 = 0
+    for i in 0..WORD_LEN {
+        let gc = letter_at(guess, i)
+        if gc == letter_at(target, i) {
+            pat += 2 * POW3[i]
+            cnt[gc.to_u64()] -= 1
+        }
+    }
+    for i in 0..WORD_LEN {
+        let gc = letter_at(guess, i)
+        if gc != letter_at(target, i) && cnt[gc.to_u64()] > 0 {
+            pat += POW3[i]
+            cnt[gc.to_u64()] -= 1
+        }
+    }
+    pat.to_u8()
+}

@@ -1,29 +1,19 @@
 namespace wordle_solver
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
         app()
     }
 }
 
-priv fn app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
-    match parse(std.os.args()) {
-        .Err(msg) => {
-            std.sys.Stdio.eprintln("error: $msg")
-            let _ = try { std.sys.Stdio.write_err_bytes(USAGE)?; 0u8 } catch { std.sys.IoError { .. } => 2u8 }
-            2
-        }
-        .Ok(opt) => {
-            if opt.help {
-                try { std.sys.Stdio.write_out(USAGE)?; 0 } catch { std.sys.IoError { .. } => 1 }
-            } else {
-                try { run(move opt)?; 0 } catch {
-                    e => {
-                        std.sys.Stdio.eprintln("error: ${message(e)}")
-                        1
-                    }
-                }
-            }
+priv fn app() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    std.sys.Process.ignore_sigpipe()
+    let raw: Vec<std.bytes.Bytes> = std.os.args_bytes()
+    let opt = try { parse_args(raw.view_of())? } catch { u => return cli.report(u) }
+    try { run(move opt)?; 0 } catch {
+        e => {
+            std.sys.Stdio.eprintln("error: ${message(e)}")
+            1
         }
     }
 }
@@ -119,7 +109,7 @@ priv fn run(move opt: Opt) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
         let counts = secrets(answers.view_of())
         let secret_set = Secrets.new(answers.view_of(), counts.view_of())
         let timer = std.time.Timer.start()
-        let bench = run_bench(tree, guesses.view_of(), secret_set, 1)
+        let bench = run_bench(tree, guesses.view_of(), secret_set, config.threads())
         let secs = std.time.Timer.elapsed_ns(timer).to_f64() / 1000000000.0
         if opt.benchmark {
             report(bench, answers.len(), secs)?
@@ -148,8 +138,8 @@ priv fn run(move opt: Opt) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
             }
         }
     }
-    if !opt.feedback.is_empty() {
-        return answer_feedback(opt.feedback, tree, guesses.view_of())?
+    if opt.feedback is .Some(fb) {
+        return answer_feedback(fb, tree, guesses.view_of())?
     }
     interactive(tree, guesses.view_of())?
 }

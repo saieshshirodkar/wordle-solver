@@ -69,6 +69,21 @@ test "config from_env reads the environment" {
     }
 }
 
+test "config from_env rejects non-finite lambda" {
+    provide { std.sys.Env.Test } {
+        for bad in ["nan", "NaN", "inf", "-inf", "infinity"] {
+            let owned = bad.clone()
+            std.sys.Env.Test.set("WORDLE_LAMBDA", owned)
+            let c = Config.from_env()
+            assert c.lambda == 0.0
+        }
+        std.sys.Env.Test.set("WORDLE_LAMBDA", "1.5")
+        assert Config.from_env().lambda == 1.5
+        std.sys.Env.Test.set("WORDLE_LAMBDA", "-0.25")
+        assert Config.from_env().lambda == -0.25
+    }
+}
+
 test "config threads auto and explicit" {
     provide { std.tasks.PoolTasks } {
         let c = Config.default()

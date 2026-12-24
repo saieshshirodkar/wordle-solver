@@ -96,22 +96,22 @@ test "builder small trees forced roots and candidates" {
 }
 
 test "builder candidate ordering" {
-    let isolated = Candidate { selection: 1.0, max_bucket: 1, nonzero: 5, index: 3, is_answer: true }
+    let isolated = Candidate { selection: 1.0, max_bucket: 1, nonzero: 5, index: .Some(3), is_answer: true }
     assert isolated.perfect()
     assert !Candidate { is_answer: false, ..isolated }.perfect()
     assert !Candidate { max_bucket: 2, ..isolated }.perfect()
     assert !Candidate.default().perfect()
     let d = Candidate.default()
-    assert d.index == NO_INDEX
+    assert d.index is .None
     assert d.max_bucket == 0
     assert d.nonzero == 0
     assert !d.is_answer
     assert std.f64.is_infinite(d.selection)
-    let good = Candidate { selection: 99.0, max_bucket: 99, nonzero: 0, index: 0, is_answer: false }
+    let good = Candidate { selection: 99.0, max_bucket: 99, nonzero: 0, index: .Some(0), is_answer: false }
     assert candidate_better(good, d)
     assert !candidate_better(d, good)
     assert !candidate_better(d, d)
-    let base = Candidate { selection: 10.0, max_bucket: 5, nonzero: 3, index: 0, is_answer: false }
+    let base = Candidate { selection: 10.0, max_bucket: 5, nonzero: 3, index: .Some(0), is_answer: false }
     assert !candidate_better(base, base)
     assert candidate_better(Candidate { selection: 9.0, ..base }, base)
     assert !candidate_better(base, Candidate { selection: 9.0, ..base })
@@ -119,15 +119,32 @@ test "builder candidate ordering" {
     assert candidate_better(Candidate { is_answer: true, ..base }, base)
     assert candidate_better(Candidate { max_bucket: 4, ..base }, base)
     assert candidate_better(Candidate { nonzero: 4, ..base }, base)
-    assert candidate_better(base, Candidate { index: 1, ..base })
-    let perfect = Candidate { selection: 1e9, max_bucket: 1, nonzero: 200, index: 50, is_answer: true }
-    let cheap = Candidate { selection: 0.0, max_bucket: 900, nonzero: 2, index: 1, is_answer: false }
+    assert candidate_better(base, Candidate { index: .Some(1), ..base })
+    let perfect = Candidate { selection: 1e9, max_bucket: 1, nonzero: 200, index: .Some(50), is_answer: true }
+    let cheap = Candidate { selection: 0.0, max_bucket: 900, nonzero: 2, index: .Some(1), is_answer: false }
     assert candidate_better(perfect, cheap)
     assert !candidate_better(cheap, perfect)
-    let a = Candidate { selection: 100.0, max_bucket: 5, nonzero: 3, index: 4, is_answer: false }
-    let b = Candidate { selection: 100.0 + 1e-15, max_bucket: 5, nonzero: 3, index: 9, is_answer: false }
+    let a = Candidate { selection: 100.0, max_bucket: 5, nonzero: 3, index: .Some(4), is_answer: false }
+    let b = Candidate { selection: 100.0 + 1e-15, max_bucket: 5, nonzero: 3, index: .Some(9), is_answer: false }
     assert candidate_better(a, b)
     assert !candidate_better(b, a)
+}
+
+test "builder pick with empty matrix matches matrix pick" {
+    provide { std.tasks.PoolTasks } {
+        let answers = vec_of_words(["soare", "crane", "slate", "trace", "raise", "audio", "molar", "abbey"])
+        let b = Builder.with_config(answers.clone(), vec_of_words(["cramp", "blond"]), auto_config())?
+        b.build()?
+        let rem: Vec<u16> = []
+        for i in 0..answers.len() {
+            rem.push(i.to_u16())
+        }
+        let with_matrix = pick(0, b.matrix.view_of(), b.guesses.view_of(), b.counts.view_of(), b.scores, b.num_probes, rem.view_of(), 1)?
+        let without_matrix = pick(0, [], b.guesses.view_of(), b.counts.view_of(), b.scores, b.num_probes, rem.view_of(), 1)?
+        assert without_matrix == with_matrix
+        let without_matrix_wide = pick(0, [], b.guesses.view_of(), b.counts.view_of(), b.scores, b.num_probes, rem.view_of(), 4)?
+        assert without_matrix_wide == with_matrix
+    }
 }
 
 test "builder full greedy tree" {

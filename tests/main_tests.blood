@@ -4,6 +4,34 @@ priv fn resolve_message(requested: Option<str>, configured: Option<str>, env_set
     try { resolve_root(requested, configured, env_set, probes, answers)?; "" } catch { e => message(e) }
 }
 
+test "main app feedback help and unknown flag end to end" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        std.sys.write_text("ans.txt", "soare\ncrane\n")?
+        std.sys.Env.Test.push_arg("--list")
+        std.sys.Env.Test.push_arg("ans.txt")
+        std.sys.Env.Test.push_arg("--answers-only")
+        std.sys.Env.Test.push_arg("--no-cache")
+        std.sys.Env.Test.push_arg("--root")
+        std.sys.Env.Test.push_arg("auto")
+        std.sys.Env.Test.push_arg("ggggg")
+        assert app() == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("answers:   2\n")
+        assert out.contains("first:     soare\n")
+        assert out.contains("soare\n")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        std.sys.Env.Test.push_arg("--help")
+        assert app() == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("--list")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        std.sys.Env.Test.push_arg("--frobnicate")
+        assert app() == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("--frobnicate")
+    }
+}
+
 test "main resolve_root precedence" {
     let probes = vec_of_words(["crane", "salet", "raise"])
     let answers = vec_of_words(["soare"])

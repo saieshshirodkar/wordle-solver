@@ -14,11 +14,11 @@ priv fn vec_of_words(words: Vec<str>) -> Vec<u64> {
 }
 
 priv fn fixture_answers() -> Vec<u64> needs { std.sys.Fs } fails { Error } {
-    load_words("data/answers.txt")?
+    load_words(std.path.OsPath.from_str("data/answers.txt"))?
 }
 
 priv fn fixture_probes() -> Vec<u64> needs { std.sys.Fs } fails { Error } {
-    load_words("data/guesses.txt")?
+    load_words(std.path.OsPath.from_str("data/guesses.txt"))?
 }
 
 priv fn auto_config() -> Config {

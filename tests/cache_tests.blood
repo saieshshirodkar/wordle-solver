@@ -73,8 +73,8 @@ test "cache roundtrip is lossless under MemFs" {
         let hash = hash_inputs(empty_words.view_of(), answers.view_of(), cache_cfg())
         let meta0 = Meta.new(0, 2, 6, 8020)
         let meta = Meta { input_hash: hash, ..meta0 }
-        save("c.bin", tree, meta)?
-        let loaded = load("c.bin", hash, 0, 2)?
+        save(std.path.OsPath.from_str("c.bin"), tree, meta)?
+        let loaded = load(std.path.OsPath.from_str("c.bin"), hash, 0, 2)?
         match loaded {
             .Some(pair) => {
                 assert pair.0.guess == tree.guess
@@ -100,21 +100,21 @@ test "cache roundtrip is lossless under MemFs" {
 
 test "cache rejects missing short garbage and bad headers" {
     provide { std.sys.MemFs } {
-        assert (load("absent.bin", 0, 0, 0)?) is .None
+        assert (load(std.path.OsPath.from_str("absent.bin"), 0, 0, 0)?) is .None
         std.sys.write_text("short.bin", "WDLR4")?
-        assert (load("short.bin", 0, 0, 0)?) is .None
+        assert (load(std.path.OsPath.from_str("short.bin"), 0, 0, 0)?) is .None
         std.sys.write_text("garbage.bin", "not a wordle tree at all, just bytes")?
-        assert (load("garbage.bin", 0, 0, 0)?) is .None
+        assert (load(std.path.OsPath.from_str("garbage.bin"), 0, 0, 0)?) is .None
         std.sys.write_text("magic.bin", "XXXXXXXXXXXX")?
-        assert (load("magic.bin", 0, 0, 0)?) is .None
+        assert (load(std.path.OsPath.from_str("magic.bin"), 0, 0, 0)?) is .None
         std.sys.Fs.write("version.bin", header_bytes(VERSION - 1, 1, 0, 0))?
-        assert (load("version.bin", 0, 0, 0)?) is .None
+        assert (load(std.path.OsPath.from_str("version.bin"), 0, 0, 0)?) is .None
         std.sys.Fs.write("nodes.bin", header_bytes(VERSION, 0, 0, 0))?
-        assert (load("nodes.bin", 0, 0, 0)?) is .None
+        assert (load(std.path.OsPath.from_str("nodes.bin"), 0, 0, 0)?) is .None
         std.sys.Fs.write("absurd.bin", header_bytes(VERSION, std.u32.MAX, 0, 0))?
-        assert (load("absurd.bin", 0, 0, 0)?) is .None
+        assert (load(std.path.OsPath.from_str("absurd.bin"), 0, 0, 0)?) is .None
         std.sys.Fs.write("trunc.bin", header_bytes(VERSION, 10, 10, 0))?
-        assert (load("trunc.bin", 0, 0, 0)?) is .None
+        assert (load(std.path.OsPath.from_str("trunc.bin"), 0, 0, 0)?) is .None
     }
 }
 
@@ -126,31 +126,31 @@ test "cache rejects wrong hash mutated and trailing bodies" {
         let hash = hash_inputs(empty_words.view_of(), answers.view_of(), cache_cfg())
         let meta0 = Meta.new(0, 2, 6, 8020)
         let meta = Meta { input_hash: hash, ..meta0 }
-        save("m.bin", tree, meta)?
-        assert (load("m.bin", 0, 0, 2)?) is .None
-        assert (load("m.bin", hash, 1, 2)?) is .None
-        assert (load("m.bin", hash, 0, 3)?) is .None
+        save(std.path.OsPath.from_str("m.bin"), tree, meta)?
+        assert (load(std.path.OsPath.from_str("m.bin"), 0, 0, 2)?) is .None
+        assert (load(std.path.OsPath.from_str("m.bin"), hash, 1, 2)?) is .None
+        assert (load(std.path.OsPath.from_str("m.bin"), hash, 0, 3)?) is .None
         let other_hash = hash_inputs(empty_words.view_of(), answers.view_of(), Config { root: .Some("raise"), ..Config.default() })
-        assert (load("m.bin", other_hash, 0, 2)?) is .None
-        assert (load("m.bin", hash, 0, 2)?) is .Some(_)
+        assert (load(std.path.OsPath.from_str("m.bin"), other_hash, 0, 2)?) is .None
+        assert (load(std.path.OsPath.from_str("m.bin"), hash, 0, 2)?) is .Some(_)
         let bytes = std.sys.Fs.read("m.bin")?
         bytes[62] = 0
         bytes[63] = 0
         std.sys.Fs.write("m.bin", bytes)?
-        assert (load("m.bin", hash, 0, 2)?) is .None
-        save("m.bin", tree, meta)?
+        assert (load(std.path.OsPath.from_str("m.bin"), hash, 0, 2)?) is .None
+        save(std.path.OsPath.from_str("m.bin"), tree, meta)?
         let grown = std.sys.Fs.read("m.bin")?
         grown.push(0)
         std.sys.Fs.write("m.bin", grown)?
-        assert (load("m.bin", hash, 0, 2)?) is .None
-        save("m.bin", tree, meta)?
+        assert (load(std.path.OsPath.from_str("m.bin"), hash, 0, 2)?) is .None
+        save(std.path.OsPath.from_str("m.bin"), tree, meta)?
         let guessed = std.sys.Fs.read("m.bin")?
         guessed[56] = 2
         guessed[57] = 0
         std.sys.Fs.write("m.bin", guessed)?
-        assert (load("m.bin", hash, 0, 2)?) is .None
+        assert (load(std.path.OsPath.from_str("m.bin"), hash, 0, 2)?) is .None
         let empty_meta = Meta { input_hash: 42, ..Meta.new(0, 1, 0, 0) }
-        save("empty.bin", Tree.new(), empty_meta)?
-        assert (load("empty.bin", 42, 0, 1)?) is .None
+        save(std.path.OsPath.from_str("empty.bin"), Tree.new(), empty_meta)?
+        assert (load(std.path.OsPath.from_str("empty.bin"), 42, 0, 1)?) is .None
     }
 }

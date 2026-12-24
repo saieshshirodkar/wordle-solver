@@ -1,3 +1,6 @@
+// Kernel: scan_fill scores 64-candidate blocks answer-major over the pattern matrix.
+// Reference: core/pattern.blood#pattern
+// Test: tests/builder_tests.blood#builder pick with empty matrix matches matrix pick
 namespace wordle_solver
 
 priv const SCAN_BLOCK: u64 = 64
@@ -63,6 +66,8 @@ priv fn scratch_add(mut s: Scratch, i: u64, p: u8) {
     }
 }
 
+/// Binary search over `rem`, which stays sorted: level 0 is `0..n` and
+/// `partition` fills each bucket in level order, so every sublevel is sorted.
 priv fn is_remaining_answer(num_probes: u64, rem: [u16], gi: u64) -> bool {
     if gi < num_probes {
         return false
@@ -171,7 +176,7 @@ priv fn run_range(
                 selection: scratch_score(scratch, i, scores)
                 max_bucket: scratch.maxs[i]
                 nonzero: scratch.lens[i].to_u16()
-                index: gi.to_u16()
+                index: .Some(gi.to_u16())
                 is_answer: is_remaining_answer(num_probes, rem, gi)
             }
             if candidate_better(cand, best) {
@@ -199,7 +204,7 @@ priv fn scan_candidates(guesses: [u64], counts: [[u8; 26]], scores: ScoreTable, 
             selection: hist.score(scores)
             max_bucket: hist.max_bucket()
             nonzero: hist.nonzero()
-            index: (num_probes + ci).to_u16()
+            index: .Some((num_probes + ci).to_u16())
             is_answer: true
         }
         if candidate_better(cand, best) {
@@ -252,10 +257,10 @@ pub fn pick(
         }
         merged
     }
-    if best.index == NO_INDEX {
-        fail .NoCandidate { node }
+    match best.index {
+        .Some(i) => i,
+        .None => fail .NoCandidate { node },
     }
-    best.index
 }
 
 /// Thread count for a scan of this many guess/answer pairs.
@@ -265,16 +270,10 @@ pub fn Builder.threads_for(b: Builder, work: u64) -> u64 needs { std.tasks.Tasks
     std.num.min(hw, if by_work < 1 { 1 } else { by_work })
 }
 
-@inline(always)
-@overflow(wrap)
-priv fn pat_at(matrix: [u8], guesses: [u64], counts: [[u8; 26]], num_probes: u64, gi: u64, ai: u64) -> u8 {
-    if matrix.is_empty() {
-        pattern(guesses[gi], guesses[num_probes + ai], counts[ai])
-    } else {
-        matrix[ai * guesses.len() + gi]
-    }
-}
-
+/// Shortlist order for lookahead. Deliberately exact where `candidate_better`
+/// (the greedy pick) uses an epsilon band: the shortlist only needs the eight
+/// strongest candidates by raw selection score, and exact ordering keeps the
+/// resulting tree byte-identical to the Rust solver's.
 priv fn candidate_cmp(a: Candidate, b: Candidate) -> std.Ordering {
     let pa = a.perfect()
     let pb = b.perfect()
@@ -296,7 +295,16 @@ priv fn candidate_cmp(a: Candidate, b: Candidate) -> std.Ordering {
     if a.nonzero != b.nonzero {
         return b.nonzero.cmp(a.nonzero)
     }
-    a.index.cmp(b.index)
+    match a.index {
+        .Some(ai) => match b.index {
+            .Some(bi) => ai.cmp(bi),
+            .None => .Less,
+        },
+        .None => match b.index {
+            .Some(_) => .Greater,
+            .None => .Equal,
+        },
+    }
 }
 
 priv fn all_candidates(matrix: [u8], guesses: [u64], counts: [[u8; 26]], scores: ScoreTable, num_probes: u64, rem: [u16]) -> Vec<Candidate> {
@@ -319,7 +327,7 @@ priv fn all_candidates(matrix: [u8], guesses: [u64], counts: [[u8; 26]], scores:
                 selection: scratch_score(scratch, i, scores)
                 max_bucket: scratch.maxs[i]
                 nonzero: scratch.lens[i].to_u16()
-                index: gi.to_u16()
+                index: .Some(gi.to_u16())
                 is_answer: is_remaining_answer(num_probes, rem, gi)
             })
         }
@@ -374,20 +382,24 @@ pub fn Builder.lookahead_pick(mut b: Builder, node: u16, depth: u32, rem: [u16])
             let idx = (b.num_probes + ai.to_u64()).to_u16()
             let present = false
             for c in short.view_of() {
-                if c.index == idx {
+                if c.index == .Some(idx) {
                     present = true
                 }
             }
             if !present {
-                short.push(Candidate { selection: std.f64.INFINITY, max_bucket: 0, nonzero: 0, index: idx, is_answer: true })
+                short.push(Candidate { selection: std.f64.INFINITY, max_bucket: 0, nonzero: 0, index: .Some(idx), is_answer: true })
             }
         }
     }
     let level = depth.to_u64()
     let best_total: u64 = std.u64.MAX
-    let best_guess: u16 = NO_INDEX
+    let best_guess: Option<u16> = .None
     let best_is_answer = false
     for cand in short.view_of() {
+        let ci: u16 = match cand.index {
+            .Some(v) => v,
+            .None => continue,
+        }
         b.tree = snap_tree.clone()
         b.levels = snap_levels.clone()
         b.offsets = snap_offsets.clone()
@@ -398,7 +410,7 @@ pub fn Builder.lookahead_pick(mut b: Builder, node: u16, depth: u32, rem: [u16])
         }
         b.offsets[level] = 0
         b.lengths[level] = rem.len()
-        let built = try { build_children(mut b, node, depth, cand.index)?; true } catch {
+        let built = try { build_children(mut b, node, depth, ci)?; true } catch {
             Error.TooManyNodes { .. } => false
             Error.NoCandidate { .. } => false
             Error.DepthExceeded { .. } => false
@@ -416,10 +428,13 @@ pub fn Builder.lookahead_pick(mut b: Builder, node: u16, depth: u32, rem: [u16])
         }
         if built {
             let total = b.tree.subtree_total(node)
-            let better = total < best_total || (total == best_total && ((cand.is_answer && !best_is_answer) || (cand.is_answer == best_is_answer && cand.index < best_guess)))
+            let better = total < best_total || (total == best_total && match best_guess {
+                .Some(bg) => (cand.is_answer && !best_is_answer) || (cand.is_answer == best_is_answer && ci < bg),
+                .None => true,
+            })
             if better {
                 best_total = total
-                best_guess = cand.index
+                best_guess = .Some(ci)
                 best_is_answer = cand.is_answer
             }
         }
@@ -428,9 +443,8 @@ pub fn Builder.lookahead_pick(mut b: Builder, node: u16, depth: u32, rem: [u16])
     b.levels = snap_levels
     b.offsets = snap_offsets
     b.lengths = snap_lengths
-    if best_guess == NO_INDEX {
-        (b.num_probes + rem[0].to_u64()).to_u16()
-    } else {
-        best_guess
+    match best_guess {
+        .Some(g) => g,
+        .None => (b.num_probes + rem[0].to_u64()).to_u16(),
     }
 }

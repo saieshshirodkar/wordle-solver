@@ -1,7 +1,7 @@
 namespace wordle_solver.genlist
 
 test "genlist builds a sorted unique list" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.SystemProcess } {
         std.sys.write_text("d1.txt", "crane\nsoare\ncrane\nBADXX\ntoolong\nslate\n")?
         std.sys.write_text("d2.txt", "raise\nsoare\r\n")?
         std.sys.Env.Test.push_arg("d1.txt")
@@ -18,11 +18,11 @@ test "genlist builds a sorted unique list" {
 }
 
 test "genlist usage and missing dictionary" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.SystemProcess } {
         assert genlist_main() == 2
         assert std.sys.Stdio.Capture.stderr_text()? == "usage: genlist <dictionary>... <output>\n"
     }
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.SystemProcess } {
         std.sys.Env.Test.push_arg("nope.txt")
         std.sys.Env.Test.push_arg("out.txt")
         assert genlist_main() == 1

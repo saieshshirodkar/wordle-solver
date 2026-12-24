@@ -113,3 +113,15 @@ test "solver full greedy bench matches walks" {
         assert bench.counts.contains(bench.worst)
     }
 }
+
+/// `walk` by signed index, failing `BadSecret` outside the secret list.
+priv fn solve_one(tree: Tree, guesses: [u64], s: Secrets, secret: i32) -> i32 fails { Error } {
+    if secret < 0 {
+        fail .BadSecret { index: secret }
+    }
+    let idx = secret.to_u64()
+    if s.is_empty() || idx >= s.len() {
+        fail .BadSecret { index: secret }
+    }
+    walk(tree, guesses, s, idx)
+}

@@ -1,11 +1,21 @@
 namespace wordle_solver
 
-priv fn parse_or_default(args: [str]) -> Opt {
-    match parse(args) {
-        .Ok(o) => o
-        .Err(e) => {
+priv fn bytes_of(words: Vec<str>) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for w in words {
+        let b = std.bytes.Bytes.new()
+        b.push_str(w)
+        out.push(b)
+    }
+    out
+}
+
+priv fn parse_or_default(args: Vec<str>) -> Opt {
+    let raw = bytes_of(args)
+    try { parse_args(raw.view_of())? } catch {
+        u => {
             assert false
-            eprintln_for_test(e)
+            eprintln_for_test(cli.show(u))
             Opt.default()
         }
     }
@@ -15,40 +25,34 @@ priv fn eprintln_for_test(e: str) {
     assert !e.is_empty()
 }
 
-priv fn parse_error_text(args: [str]) -> str {
-    match parse(args) {
-        .Ok(_) => {
-            assert false
-            ""
-        }
-        .Err(e) => e
-    }
+priv fn parse_error_text(args: Vec<str>) -> str {
+    let raw = bytes_of(args)
+    try { let _ = parse_args(raw.view_of())?; assert false; "" } catch { u => cli.show(u) }
 }
 
 test "cli defaults point at the shipped data" {
     let o = parse_or_default([])
-    assert o.list == "data/answers.txt"
-    assert o.allowed == "data/guesses.txt"
-    assert o.cache == "wordle-tree.bin"
+    assert (o.list.to_str() ?? "") == "data/answers.txt"
+    assert (o.allowed.to_str() ?? "") == "data/guesses.txt"
+    assert (o.cache.to_str() ?? "") == "wordle-tree.bin"
     assert o.benchmark
-    assert !o.no_cache && !o.help && !o.answers_only
+    assert !o.no_cache && !o.answers_only
     assert o.root is .None
     assert o.rounds is .None
-    assert o.feedback == ""
+    assert o.feedback is .None
 }
 
 test "cli every flag is parsed" {
     let o = parse_or_default(["--list", "a.txt", "--allowed", "b.txt", "--cache", "c.bin", "--root", "trace", "--rounds", "3", "--no-cache", "--no-bench", "--answers-only"])
-    assert o.list == "a.txt"
-    assert o.allowed == "b.txt"
-    assert o.cache == "c.bin"
+    assert (o.list.to_str() ?? "") == "a.txt"
+    assert (o.allowed.to_str() ?? "") == "b.txt"
+    assert (o.cache.to_str() ?? "") == "c.bin"
     assert o.root == .Some("trace")
     assert o.rounds == .Some(3)
     assert o.no_cache
     assert !o.benchmark
     assert o.answers_only
-    assert parse_or_default(["--help"]).help
-    assert parse_or_default(["-h"]).help
+    assert parse_or_default(["--bench"]).benchmark
 }
 
 test "cli rejects unknown missing and bad values" {
@@ -56,8 +60,9 @@ test "cli rejects unknown missing and bad values" {
     assert parse_error_text(["--answers", "data/answers.txt"]).contains("--answers")
     for flag in ["--list", "--allowed", "--cache", "--root", "--rounds"] {
         let owned_flag = flag.clone()
-        assert parse_error_text([owned_flag]).contains("needs a value")
+        assert parse_error_text([owned_flag.clone()]).contains(owned_flag)
     }
+    assert parse_error_text(["--list", "--help"]).contains("--list")
     assert parse_error_text(["--rounds", "many"]).contains("many")
     assert parse_error_text(["bbbyb", "ggggg"]).contains("only one")
     for fb in ["bgb", "bgbybx", "xxxxx", "bgbgbgb"] {
@@ -68,10 +73,10 @@ test "cli rejects unknown missing and bad values" {
 
 test "cli feedback turns off benchmark and is case insensitive" {
     let o = parse_or_default(["bbbyb"])
-    assert o.feedback == "bbbyb"
+    assert o.feedback == .Some("bbbyb")
     assert !o.benchmark
     let up = parse_or_default(["GGGGG"])
-    assert up.feedback == "GGGGG"
+    assert up.feedback == .Some("GGGGG")
     assert !up.benchmark
 }
 
@@ -123,5 +128,28 @@ test "cli interactive solves invalid input and quit" {
         std.sys.Stdio.Capture.feed_text("xxxxx\nq\n")
         interactive(b.tree, b.guesses.view_of())?
         assert std.sys.Stdio.Capture.stdout_text()? == "\n=== interactive ===\nfeedback: 5 chars, g=green y=yellow b=gray (q quits)\n  guess: soare\n  feedback:   need exactly 5 chars of g/y/b\n  guess: soare\n  feedback: "
+    }
+}
+
+test "cli interactive solved no-match retry and eof" {
+    provide { std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let b = Builder.with_config(vec_of_words(["soare", "crane"]), [], auto_config())?
+        b.build()?
+        std.sys.Stdio.Capture.feed_text("ggggg\n")
+        interactive(b.tree, b.guesses.view_of())?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\n=== interactive ===\nfeedback: 5 chars, g=green y=yellow b=gray (q quits)\n  guess: soare\n  feedback:   solved\n"
+    }
+    provide { std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let b = Builder.with_config(vec_of_words(["soare", "crane"]), [], auto_config())?
+        b.build()?
+        std.sys.Stdio.Capture.feed_text("bbbbb\nQuIt\n")
+        interactive(b.tree, b.guesses.view_of())?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\n=== interactive ===\nfeedback: 5 chars, g=green y=yellow b=gray (q quits)\n  guess: soare\n  feedback:   no word matches that feedback\n  guess: soare\n  feedback: "
+    }
+    provide { std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let b = Builder.with_config(vec_of_words(["soare", "crane"]), [], auto_config())?
+        b.build()?
+        interactive(b.tree, b.guesses.view_of())?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\n=== interactive ===\nfeedback: 5 chars, g=green y=yellow b=gray (q quits)\n  guess: soare\n  feedback: "
     }
 }

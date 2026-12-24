@@ -2,9 +2,16 @@
 namespace wordle_solver.genlist
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess } {
         genlist_main()
     }
+}
+
+/// Raw arguments: every positional is a dictionary except the last, the output.
+@derive(cli.Command)
+priv struct GenlistArgs {
+    @cli.Command(positional: true, value_name: "PATH", help: "dictionary files; the last argument is the output file")
+    priv paths: Vec<std.path.OsPath>,
 }
 
 priv fn word_cmp(a: u64, b: u64) -> std.Ordering {
@@ -21,61 +28,74 @@ priv fn word_cmp(a: u64, b: u64) -> std.Ordering {
     .Equal
 }
 
-priv fn genlist_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let args = std.os.args()
-    if args.len() < 2 {
-        std.sys.Stdio.eprintln("usage: genlist <dictionary>... <output>")
-        return 2
+/// Scan one dictionary's lines into `words`; returns (nonempty lines, wrong length, non a-z).
+priv fn collect_words(bytes: [u8], mut words: Vec<u64>) -> (u64, u64, u64) {
+    let here: u64 = 0
+    let wrong_len: u64 = 0
+    let wrong_case: u64 = 0
+    let start: u64 = 0
+    let len = bytes.len()
+    while start <= len {
+        let end = start
+        while end < len && bytes[end] != '\n' {
+            end += 1
+        }
+        let seg_end = end
+        if seg_end > start && bytes[seg_end - 1] == '\r' {
+            seg_end -= 1
+        }
+        if seg_end > start {
+            here += 1
+            let seg: [u8] = bytes[start..seg_end]
+            if seg.len() != wordle_solver.WORD_LEN {
+                wrong_len += 1
+            } else {
+                match wordle_solver.try_encode_bytes(seg) {
+                    .Some(w) => words.push(w),
+                    .None => wrong_case += 1,
+                }
+            }
+        }
+        if end >= len {
+            break
+        }
+        start = end + 1
     }
-    let sources: [str] = args.view_of()[0..args.len() - 1]
-    let output = args[args.len() - 1]
+    (here, wrong_len, wrong_case)
+}
+
+priv fn genlist_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    std.sys.Process.ignore_sigpipe()
+    let raw: Vec<std.bytes.Bytes> = std.os.args_bytes()
+    let args = try { cli.parse_bytes<GenlistArgs>(raw.view_of())? } catch { u => return cli.report(u) }
+    if args.paths.len() < 2 {
+        return cli.report(cli.refuse("usage: genlist <dictionary>... <output>"))
+    }
+    let sources: [std.path.OsPath] = args.paths.view_of()[0..args.paths.len() - 1]
+    let output: std.path.OsPath = args.paths[args.paths.len() - 1].clone()
+    let output_shown: str = output.to_str() ?? ""
     let words: Vec<u64> = []
     let scanned: u64 = 0
     let wrong_case: u64 = 0
     let wrong_len: u64 = 0
     for path in sources {
-        let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        let shown: str = path.to_str() ?? ""
+        let bytes: Vec<u8> = try { std.sys.Fs.read_os(path)? } catch {
             io => {
-                std.sys.Stdio.eprintln("cannot read $path: ${wordle_solver.io_message(io)}")
+                std.sys.Stdio.eprintln("cannot read $shown: ${wordle_solver.io_message(io)}")
                 return 1
             }
         }
         let valid = try { std.bytes.validate_utf8(bytes.view_of())?; true } catch { std.Malformed { .. } => false }
         if !valid {
-            std.sys.Stdio.eprintln("cannot read $path: ${wordle_solver.UTF8_MESSAGE}")
+            std.sys.Stdio.eprintln("cannot read $shown: ${wordle_solver.UTF8_MESSAGE}")
             return 1
         }
-        let here: u64 = 0
-        let start: u64 = 0
-        let len = bytes.len()
-        while start <= len {
-            let end = start
-            while end < len && bytes[end] != '\n' {
-                end += 1
-            }
-            let seg_end = end
-            if seg_end > start && bytes[seg_end - 1] == '\r' {
-                seg_end -= 1
-            }
-            if seg_end > start {
-                here += 1
-                let seg: [u8] = bytes.view_of()[start..seg_end]
-                if seg.len() != wordle_solver.WORD_LEN {
-                    wrong_len += 1
-                } else {
-                    match wordle_solver.try_encode_bytes(seg) {
-                        .Some(w) => words.push(w)
-                        .None => wrong_case += 1
-                    }
-                }
-            }
-            if end >= len {
-                break
-            }
-            start = end + 1
-        }
+        let (here, bad_len, bad_case) = collect_words(bytes.view_of(), mut words)
         scanned += here
-        std.sys.Stdio.eprintln("$path: $here lines")
+        wrong_len += bad_len
+        wrong_case += bad_case
+        std.sys.Stdio.eprintln("$shown: $here lines")
     }
     if words.is_empty() {
         std.sys.Stdio.eprintln("no ${wordle_solver.WORD_LEN}-letter words found")
@@ -93,14 +113,13 @@ priv fn genlist_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         body.push_str(wordle_solver.decode(w))
         body.push_byte('\n')
     }
-    let text = body.to_str() ?? ""
-    try { std.sys.write_text(output, text)? } catch {
+    try { std.sys.Fs.write_atomic_os(output, body.view_of())? } catch {
         io => {
-            std.sys.Stdio.eprintln("cannot write $output: ${wordle_solver.io_message(io)}")
+            std.sys.Stdio.eprintln("cannot write $output_shown: ${wordle_solver.io_message(io)}")
             return 1
         }
     }
     std.sys.Stdio.eprintln("$scanned lines across ${sources.len()} dictionaries, ${unique.len()} usable, $wrong_len wrong length, $wrong_case non a-z")
-    std.sys.Stdio.eprintln("wrote $output")
+    std.sys.Stdio.eprintln("wrote $output_shown")
     0
 }

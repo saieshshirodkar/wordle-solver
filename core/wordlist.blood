@@ -14,7 +14,9 @@ priv fn is_ascii_ws(c: u8) -> bool {
     c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12
 }
 
-/// Reject the first repeated word, in list order.
+/// Reject the first repeated word, in list order. The `Set` hash is unseeded;
+/// word lists are local files the user passes themselves, not attacker input,
+/// so no `SecureMap` plumbing is warranted here.
 pub fn ensure_unique(words: [u64], path: str) -> () fails { Error } {
     let seen: Set<u64> = Set.new()
     for w in words {
@@ -39,8 +41,9 @@ pub fn ensure_disjoint(probes: [u64], answers: [u64]) -> () fails { Error } {
 
 /// Load a whitespace-separated word list, preserving file order. A duplicate
 /// report names the smallest duplicated rank, as the Rust loader did.
-pub fn load_words(path: str) -> Vec<u64> needs { std.sys.Fs } fails { Error } {
-    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+pub fn load_words(path: std.path.OsPath) -> Vec<u64> needs { std.sys.Fs } fails { Error } {
+    let shown: str = path.to_str() ?? ""
+    let bytes: Vec<u8> = try { std.sys.Fs.read_os(path)? } catch {
         io => fail io_failed(io)
     }
     try { std.bytes.validate_utf8(bytes.view_of())? } catch {
@@ -66,17 +69,17 @@ pub fn load_words(path: str) -> Vec<u64> needs { std.sys.Fs } fails { Error } {
             std.Malformed { .. } => fail .Io { msg: UTF8_MESSAGE }
         }
         if raw.len() != WORD_LEN {
-            fail .BadLength { path: path.clone(), word }
+            fail .BadLength { path: shown.clone(), word }
         }
         let w = match try_encode_bytes(raw) {
             .Some(v) => v
-            .None => fail .BadChar { path: path.clone(), word }
+            .None => fail .BadChar { path: shown.clone(), word }
         }
         ranks.push(rank(w))
         words.push(w)
     }
     if words.is_empty() {
-        fail .Empty { path: path.clone() }
+        fail .Empty { path: shown.clone() }
     }
     ranks.sort()
     for k in 1..ranks.len() {
@@ -84,10 +87,10 @@ pub fn load_words(path: str) -> Vec<u64> needs { std.sys.Fs } fails { Error } {
             let dup = ranks[k]
             for w in words.view_of() {
                 if rank(w) == dup {
-                    fail .Duplicate { path: path.clone(), word: decode(w) }
+                    fail .Duplicate { path: shown.clone(), word: decode(w) }
                 }
             }
-            fail .Duplicate { path: path.clone(), word: decode(0) }
+            fail .Duplicate { path: shown.clone(), word: decode(0) }
         }
     }
     words

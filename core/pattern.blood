@@ -1,3 +1,6 @@
+// Kernel: pattern_letters unrolls the green-then-yellow tally pass over five letters.
+// Reference: tests/pattern_tests.blood#pattern_reference
+// Test: tests/pattern_tests.blood#pattern fast path agrees exhaustive on five letters
 namespace wordle_solver
 
 // Letter tallies are [u8; 26], indexed by letter (`a` = 0).
@@ -49,28 +52,6 @@ priv fn pattern_letters(g0: u8, g1: u8, g2: u8, g3: u8, g4: u8, t0: u8, t1: u8, 
     let y4: u16 = if e4 == 0 && cnt[g4.to_u64()] > 0 { 1 } else { 0 }
     cnt[g4.to_u64()] = cnt[g4.to_u64()].wrapping_sub(y4.to_u8())
     (e0 * 2 + y0 + (e1 * 2 + y1) * 3 + (e2 * 2 + y2) * 9 + (e3 * 2 + y3) * 27 + (e4 * 2 + y4) * 81).to_u8()
-}
-
-/// Straightforward reference pattern used to cross-check `pattern` in tests.
-@inline
-priv fn pattern_reference(guess: u64, target: u64) -> u8 {
-    let cnt: [u8; 26] = letter_counts(target)
-    let pat: u16 = 0
-    for i in 0..WORD_LEN {
-        let gc = letter_at(guess, i)
-        if gc == letter_at(target, i) {
-            pat += 2 * POW3[i]
-            cnt[gc.to_u64()] -= 1
-        }
-    }
-    for i in 0..WORD_LEN {
-        let gc = letter_at(guess, i)
-        if gc != letter_at(target, i) && cnt[gc.to_u64()] > 0 {
-            pat += POW3[i]
-            cnt[gc.to_u64()] -= 1
-        }
-    }
-    pat.to_u8()
 }
 
 /// Parse five `g`/`y`/`b` chars (either case) into a pattern; `None` otherwise.

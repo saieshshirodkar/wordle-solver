@@ -81,7 +81,7 @@ priv fn get_u16(buf: [u8], at: u64) -> u16 {
 }
 
 /// Serialize header + node columns + edges, byte-identical to the Rust cache.
-pub fn save(path: str, tree: Tree, meta: Meta) -> () needs { std.sys.Fs } fails { Error } {
+pub fn save(path: std.path.OsPath, tree: Tree, meta: Meta) -> () needs { std.sys.Fs } fails { Error } {
     let nodes = tree.guess.len()
     let out = std.bytes.Bytes.with_capacity(HEADER_LEN + nodes * NODE_STRIDE + tree.edge_count() * 3)
     out.push_bytes(MAGIC)
@@ -106,14 +106,14 @@ pub fn save(path: str, tree: Tree, meta: Meta) -> () needs { std.sys.Fs } fails 
     for c in tree.child.view_of() {
         out.push_u16_le(c)
     }
-    try { std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))? } catch {
+    try { std.sys.Fs.write_atomic_os(path, out.view_of())? } catch {
         io => fail io_failed(io)
     }
 }
 
 /// Load a cache file; any mismatch or corruption is a miss, not an error.
-pub fn load(path: str, hash: u64, probes: u64, answers: u64) -> Option<(Tree, Meta)> needs { std.sys.Fs } fails { Error } {
-    let buf: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+pub fn load(path: std.path.OsPath, hash: u64, probes: u64, answers: u64) -> Option<(Tree, Meta)> needs { std.sys.Fs } fails { Error } {
+    let buf: Vec<u8> = try { std.sys.Fs.read_os(path)? } catch {
         io => {
             if io.kind is .NotFound {
                 return .None

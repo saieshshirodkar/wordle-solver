@@ -88,7 +88,10 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } {
         }
     }
     if std.sys.Env.var("WORDLE_LAMBDA") is .Some(v) {
-        c.lambda = try { std.num.parse_f64(v)? } catch { std.Malformed { .. } => c.lambda }
+        let parsed = try { std.num.parse_f64(v)? } catch { std.Malformed { .. } => c.lambda }
+        if std.f64.is_finite(parsed) {
+            c.lambda = parsed
+        }
     }
     if std.sys.Env.var("WORDLE_GREEN") is .Some(v) {
         c.green = v != "0"

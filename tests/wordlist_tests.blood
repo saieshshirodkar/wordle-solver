@@ -1,12 +1,12 @@
 namespace wordle_solver
 
 priv fn load_error_message(path: str) -> str needs { std.sys.Fs } {
-    try { load_words(path)?; "" } catch { e => message(e) }
+    try { load_words(std.path.OsPath.from_str(path))?; "" } catch { e => message(e) }
 }
 
 test "wordlist loads the shipped answers in order" {
     provide { std.sys.SystemFs } {
-        let a = load_words("data/answers.txt")?
+        let a = load_words(std.path.OsPath.from_str("data/answers.txt"))?
         assert a.len() == 2315
         for i in 1..a.len() {
             assert decode(a[i - 1]) < decode(a[i])
@@ -19,7 +19,7 @@ test "wordlist loads the shipped answers in order" {
                 assert c >= 'a' && c <= 'z'
             }
         }
-        let probes = load_words("data/guesses.txt")?
+        let probes = load_words(std.path.OsPath.from_str("data/guesses.txt"))?
         assert probes.len() == 10657
     }
 }
@@ -60,13 +60,13 @@ test "wordlist rejects wrong length char and duplicates" {
 test "wordlist splits on any whitespace and preserves order" {
     provide { std.sys.MemFs } {
         std.sys.write_text("ws.txt", "soare crane\tslate\n\r\nraise\n")?
-        let loaded = load_words("ws.txt")?
+        let loaded = load_words(std.path.OsPath.from_str("ws.txt"))?
         assert loaded == vec_of_words(["soare", "crane", "slate", "raise"])
         std.sys.write_text("order.txt", "zzzxx\naaaaa\nmmmmm\n")?
-        let ordered = load_words("order.txt")?
+        let ordered = load_words(std.path.OsPath.from_str("order.txt"))?
         assert ordered == vec_of_words(["zzzxx", "aaaaa", "mmmmm"])
         std.sys.write_text("one.txt", "soare\n")?
-        assert load_words("one.txt")?.len() == 1
+        assert load_words(std.path.OsPath.from_str("one.txt"))?.len() == 1
     }
 }
 

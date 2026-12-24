@@ -1,114 +1,145 @@
 namespace wordle_solver
 
-pub const USAGE: str = "usage: wordle-solver [--list PATH] [--allowed PATH] [--cache PATH]\n                     [--root WORD] [--rounds N] [--no-cache] [--no-bench]\n                     [--answers-only] [FEEDBACK]\n\n  --list PATH      answer list (default data/answers.txt)\n  --allowed PATH   extra guess list (default data/guesses.txt)\n  --cache PATH     tree cache file (default wordle-tree.bin)\n  --root WORD      fixed first guess, or auto for the entropy pick\n  --rounds N       optimizer rounds (default 6)\n  --no-cache       ignore any cached tree\n  --no-bench       skip the benchmark\n  --answers-only   ignore the extra guess list\n  FEEDBACK         5 chars of g/y/b for the first guess, prints the next one\n"
+/// Raw command line as `@derive(cli.Command)` parses it. Path slots are
+/// `OsPath` so non-UTF-8 filenames survive `cli.parse_bytes`.
+@cli.Command(name: "wordle-solver", about: "Solves Wordle optimally from a precomputed decision tree", version: "wordle-solver 4.0.0")
+@derive(cli.Command)
+pub struct Args {
+    @cli.Command(value_name: "PATH", help: "answer list (default data/answers.txt)")
+    priv list: Option<std.path.OsPath>,
+    @cli.Command(value_name: "PATH", help: "extra guess list (default data/guesses.txt)")
+    priv allowed: Option<std.path.OsPath>,
+    @cli.Command(value_name: "PATH", help: "tree cache file (default wordle-tree.bin)")
+    priv cache: Option<std.path.OsPath>,
+    @cli.Command(value_name: "WORD", help: "fixed first guess, or auto for the entropy pick")
+    priv root: Option<str>,
+    @cli.Command(value_name: "N", help: "optimizer rounds (default 6)")
+    priv rounds: Option<u64>,
+    @cli.Command(long: "bench", negatable: true, default: "true", help: "show the all-answers benchmark (default on)")
+    priv benchmark: bool,
+    @cli.Command(help: "ignore any cached tree")
+    priv no_cache: bool,
+    @cli.Command(help: "ignore the extra guess list")
+    priv answers_only: bool,
+    @cli.Command(positional: true, value_name: "FEEDBACK", help: "5 chars of g/y/b for the first guess, prints the next one")
+    priv feedback: Vec<str>,
+}
 
-/// Parsed command line. `root`/`rounds` stay raw until `main` resolves them.
+/// Resolved command line: defaults applied, feedback validated. `root` and
+/// `rounds` stay raw until `main` resolves them against the environment.
 pub struct Opt {
-    pub list: str
-    pub allowed: str
-    pub cache: str
+    pub list: std.path.OsPath
+    pub allowed: std.path.OsPath
+    pub cache: std.path.OsPath
     pub root: Option<str>
     pub rounds: Option<u64>
     pub benchmark: bool
     pub no_cache: bool
-    pub help: bool
     pub answers_only: bool
-    pub feedback: str
+    pub feedback: Option<str>
 }
 
 pub fn Opt.default() -> Opt {
     Opt {
-        list: "data/answers.txt"
-        allowed: "data/guesses.txt"
-        cache: "wordle-tree.bin"
+        list: std.path.OsPath.from_str("data/answers.txt")
+        allowed: std.path.OsPath.from_str("data/guesses.txt")
+        cache: std.path.OsPath.from_str("wordle-tree.bin")
         root: .None
         rounds: .None
         benchmark: true
         no_cache: false
-        help: false
         answers_only: false
-        feedback: ""
+        feedback: .None
     }
 }
 
-priv fn next_value(args: [str], mut i: u64, name: str) -> Result<str, str> {
-    if i >= args.len() {
-        return .Err("option $name needs a value")
-    }
-    let v = args[i]
-    i += 1
-    .Ok(v.clone())
+/// Whether a raw path slot swallowed the next flag as its value.
+priv fn flag_like_path(p: std.path.OsPath) -> bool {
+    let s: str = p.to_str() ?? ""
+    s.starts_with("--")
 }
 
-/// Parse argv (without the program name). Unknown options are rejected.
-pub fn parse(args: [str]) -> Result<Opt, str> {
+/// Apply defaults and validate the positional feedback, if any. A value
+/// option followed by another flag (`--list --help`) is a missing value,
+/// not a path named like a flag.
+pub fn resolve_args(args: Args) -> Result<Opt, cli.Usage> {
     let opt = Opt.default()
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i]
-        i += 1
-        match a {
-            "--no-bench" => opt.benchmark = false
-            "--no-cache" => opt.no_cache = true
-            "--answers-only" => opt.answers_only = true
-            "-h" | "--help" => opt.help = true
-            "--rounds" => {
-                let raw = match next_value(args, mut i, "--rounds") {
-                    .Ok(v) => v
-                    .Err(e) => return .Err(e)
-                }
-                match parse_usize(raw) {
-                    .Some(n) => opt.rounds = .Some(n)
-                    .None => return .Err("option --rounds wants a number, got '$raw'")
-                }
+    match args.list {
+        .Some(p) => {
+            if flag_like_path(p) {
+                return .Err(cli.refuse("option --list needs a value"))
             }
-            "--cache" => {
-                match next_value(args, mut i, "--cache") {
-                    .Ok(v) => opt.cache = v
-                    .Err(e) => return .Err(e)
-                }
-            }
-            "--list" => {
-                match next_value(args, mut i, "--list") {
-                    .Ok(v) => opt.list = v
-                    .Err(e) => return .Err(e)
-                }
-            }
-            "--allowed" => {
-                match next_value(args, mut i, "--allowed") {
-                    .Ok(v) => opt.allowed = v
-                    .Err(e) => return .Err(e)
-                }
-            }
-            "--root" => {
-                match next_value(args, mut i, "--root") {
-                    .Ok(v) => opt.root = .Some(v)
-                    .Err(e) => return .Err(e)
-                }
-            }
-            _ => {
-                if a.starts_with("-") {
-                    return .Err("unknown option '$a'")
-                }
-                if !opt.feedback.is_empty() {
-                    return .Err("only one feedback string is accepted")
-                }
-                opt.feedback.push(a)
-            }
+            opt.list = p.clone()
         }
+        .None => ()
     }
-    if !opt.feedback.is_empty() {
-        if parse_feedback(opt.feedback) is .None {
-            return .Err("feedback must be exactly 5 characters of g, y or b")
+    match args.allowed {
+        .Some(p) => {
+            if flag_like_path(p) {
+                return .Err(cli.refuse("option --allowed needs a value"))
+            }
+            opt.allowed = p.clone()
         }
+        .None => ()
+    }
+    match args.cache {
+        .Some(p) => {
+            if flag_like_path(p) {
+                return .Err(cli.refuse("option --cache needs a value"))
+            }
+            opt.cache = p.clone()
+        }
+        .None => ()
+    }
+    match args.root {
+        .Some(w) => {
+            if w.starts_with("--") {
+                return .Err(cli.refuse("option --root needs a value"))
+            }
+            opt.root = .Some(w.clone())
+        }
+        .None => ()
+    }
+    match args.rounds {
+        .Some(n) => opt.rounds = .Some(n),
+        .None => ()
+    }
+    opt.benchmark = args.benchmark
+    opt.no_cache = args.no_cache
+    opt.answers_only = args.answers_only
+    if args.feedback.len() > 1 {
+        return .Err(cli.refuse("only one feedback string is accepted"))
+    }
+    if args.feedback.len() == 1 {
+        let fb = args.feedback[0].clone()
+        if parse_feedback(fb) is .None {
+            return .Err(cli.refuse("feedback must be exactly 5 characters of g, y or b"))
+        }
+        opt.feedback = .Some(fb)
         opt.benchmark = false
     }
     .Ok(opt)
 }
 
+/// Parse raw argv bytes (without the program name). Unknown options are
+/// rejected by the derived parser, with its own usage diagnostics.
+pub fn parse_args(raw: [std.bytes.Bytes]) -> Opt fails { cli.Usage } {
+    let args = cli.parse_bytes<Args>(raw)?
+    match resolve_args(args) {
+        .Ok(o) => o,
+        .Err(u) => fail u,
+    }
+}
+
 priv fn emit(s: str) -> () needs { std.sys.Stdio } fails { Error } {
     try { std.sys.Stdio.write_out(s)? } catch {
-        io => fail io_failed(io)
+        io => {
+            if io.kind is .BrokenPipe {
+                ()
+            } else {
+                fail io_failed(io)
+            }
+        }
     }
 }
 
@@ -227,7 +258,8 @@ pub fn interactive(tree: Tree, guesses: [u64]) -> () needs { std.sys.Stdio } fai
         if t.is_empty() {
             continue
         }
-        if t == "q" || t == "Q" || t == "quit" {
+        let low = std.text.ascii_lower_str(t)
+        if low == "q" || low == "quit" {
             break
         }
         let pat = match parse_feedback(t) {
@@ -244,7 +276,7 @@ pub fn interactive(tree: Tree, guesses: [u64]) -> () needs { std.sys.Stdio } fai
         let next = tree.lookup(node, pat)
         if next == NONE {
             emit("  no word matches that feedback\n")?
-            break
+            continue
         }
         node = next
     }

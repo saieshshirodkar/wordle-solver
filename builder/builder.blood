@@ -73,10 +73,6 @@ pub fn Builder.with_config(move answers: Vec<u64>, move probes: Vec<u64>, move c
     }
 }
 
-pub fn Builder.tree(b: Builder) -> view Tree from { b } {
-    b.tree
-}
-
 pub fn Builder.into_parts(move b: Builder) -> (Tree, Vec<u64>) {
     let tree = std.mem.replace(mut b.tree, Tree.new())
     let guesses = std.mem.replace(mut b.guesses, [])
@@ -132,7 +128,7 @@ priv fn ensure_matrix(mut b: Builder) -> () needs { std.tasks.Tasks } {
         return
     }
     let matrix: Vec<u8> = Vec.filled(need, 0)
-    let avail = threads_available()
+    let avail = std.num.min(b.config.threads(), threads_available())
     let threads = std.num.min(avail, b.num_answers)
     if threads <= 1 {
         for ai in 0..b.num_answers {

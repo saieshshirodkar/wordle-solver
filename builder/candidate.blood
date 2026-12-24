@@ -6,36 +6,36 @@ pub fn threads_available() -> u64 needs { std.tasks.Tasks } {
     if w == 0 { 1 } else { w }
 }
 
-pub const NO_INDEX: u16 = 65535
-
-/// One scored guess candidate; the default (`NO_INDEX`, infinite cost) loses to all.
+/// One scored guess candidate; the default (no index, infinite cost) loses to all.
 @derive(Copy)
 pub struct Candidate {
     pub selection: f64
     pub max_bucket: u16
     pub nonzero: u16
-    pub index: u16
+    pub index: Option<u16>
     pub is_answer: bool
 }
 
 pub fn Candidate.default() -> Candidate {
-    Candidate { selection: std.f64.INFINITY, max_bucket: 0, nonzero: 0, index: NO_INDEX, is_answer: false }
+    Candidate { selection: std.f64.INFINITY, max_bucket: 0, nonzero: 0, index: .None, is_answer: false }
 }
 
 /// An answer guess that isolates every remaining answer wins outright.
 @inline(always)
 pub fn Candidate.perfect(c: Candidate) -> bool {
-    c.index != NO_INDEX && c.is_answer && c.max_bucket == 1
+    c.index is .Some(_) && c.is_answer && c.max_bucket == 1
 }
 
 /// Strict candidate order: perfect first, then selection (epsilon band),
 /// then answer-ness, widest bucket, bucket count, and finally index.
 pub fn candidate_better(a: Candidate, b: Candidate) -> bool {
-    if a.index == NO_INDEX {
-        return false
+    let ai: u16 = match a.index {
+        .Some(v) => v,
+        .None => return false,
     }
-    if b.index == NO_INDEX {
-        return true
+    let bi: u16 = match b.index {
+        .Some(v) => v,
+        .None => return true,
     }
     let pa = a.perfect()
     let pb = b.perfect()
@@ -43,7 +43,7 @@ pub fn candidate_better(a: Candidate, b: Candidate) -> bool {
         return pa
     }
     if pa {
-        return a.index < b.index
+        return ai < bi
     }
     if a.selection < b.selection - 1e-12 {
         return true
@@ -60,5 +60,5 @@ pub fn candidate_better(a: Candidate, b: Candidate) -> bool {
     if a.nonzero != b.nonzero {
         return a.nonzero > b.nonzero
     }
-    a.index < b.index
+    ai < bi
 }
